@@ -196,6 +196,14 @@ void CameraSensor::simulateOn3DScene(mrpt::viz::Scene& world3DScene)
 
 		fbo_renderer_rgb_ = std::make_shared<mrpt::opengl::CFBORender>(p);
 		distortion_.applyTo(*fbo_renderer_rgb_, sensor_params_.cameraParams, noiseSeed());
+		if (distortion_.grayscale)
+		{
+			world()->logStr(
+				mrpt::system::LVL_WARN,
+				"Camera '" + name_ +
+					"': <grayscale> is only simulated by mvsim-dataset-gen, "
+					"images are RGB here.");
+		}
 	}
 
 	auto viewport = world3DScene.getViewport();
@@ -297,18 +305,47 @@ void CameraDistortionOptions::declareParams(
 	params[prefix + "p1"] = TParamEntry("%lf", &p1);
 	params[prefix + "p2"] = TParamEntry("%lf", &p2);
 	params[prefix + "k3"] = TParamEntry("%lf", &k3);
+	params[prefix + "k4"] = TParamEntry("%lf", &k4);
 	params[prefix + "image_noise_std"] = TParamEntry("%lf", &imageNoiseStd);
+	params[prefix + "image_circle_fov_deg"] = TParamEntry("%lf", &imageCircleFovDeg);
+	params[prefix + "rolling_shutter_line_time"] = TParamEntry("%lf", &rollingShutterLineTime);
+	params[prefix + "rolling_shutter_bands"] = TParamEntry("%i", &rollingShutterBands);
+	params[prefix + "exposure_time"] = TParamEntry("%lf", &exposureTime);
+	params[prefix + "exposure_max_samples"] = TParamEntry("%i", &exposureMaxSamples);
+	params[prefix + "vignetting_v1"] = TParamEntry("%lf", &vignettingV1);
+	params[prefix + "vignetting_v2"] = TParamEntry("%lf", &vignettingV2);
+	params[prefix + "vignetting_v3"] = TParamEntry("%lf", &vignettingV3);
+	params[prefix + "response_gamma"] = TParamEntry("%lf", &responseGamma);
+	params[prefix + "grayscale"] = TParamEntry("%bool", &grayscale);
 }
 
 void CameraDistortionOptions::applyTo(mrpt::img::TCamera& cam) const
 {
-	for (const double k : {k1, k2, p1, p2, k3})
+	for (const double k : {k1, k2, p1, p2, k3, k4})
 	{
 		ASSERTMSG_(std::isfinite(k), "Camera distortion coefficients must be finite numbers");
 	}
 	ASSERTMSG_(
 		std::isfinite(imageNoiseStd) && imageNoiseStd >= 0,
 		"<image_noise_std> must be a finite, non-negative number");
+	ASSERTMSG_(
+		std::isfinite(rollingShutterLineTime) && rollingShutterLineTime >= 0,
+		"<rolling_shutter_line_time> must be a finite, non-negative number");
+	ASSERTMSG_(rollingShutterBands >= 1, "<rolling_shutter_bands> must be at least 1");
+	ASSERTMSG_(
+		std::isfinite(exposureTime) && exposureTime >= 0,
+		"<exposure_time> must be a finite, non-negative number");
+	ASSERTMSG_(exposureMaxSamples >= 1, "<exposure_max_samples> must be at least 1");
+	for (const double v : {vignettingV1, vignettingV2, vignettingV3})
+	{
+		ASSERTMSG_(std::isfinite(v), "Vignetting coefficients must be finite numbers");
+	}
+	ASSERTMSG_(
+		std::isfinite(responseGamma) && responseGamma >= 0,
+		"<response_gamma> must be a finite, non-negative number (0: sRGB)");
+	ASSERTMSG_(
+		std::isfinite(imageCircleFovDeg) && imageCircleFovDeg >= 0 && imageCircleFovDeg <= 360,
+		"<image_circle_fov_deg> must be a number between 0 and 360");
 
 	if (distortionModel == "plumb_bob")
 	{
@@ -319,11 +356,20 @@ void CameraDistortionOptions::applyTo(mrpt::img::TCamera& cam) const
 		cam.p2(p2);
 		cam.k3(k3);
 	}
+	else if (distortionModel == "kannala_brandt" || distortionModel == "equidistant")
+	{
+		cam.setDistortionKannalaBrandt(k1, k2, k3, k4);
+	}
 	else
 	{
-		ASSERTMSG_(distortionModel == "none", "<distortion_model> must be 'none' or 'plumb_bob'");
+		ASSERTMSG_(
+			distortionModel == "none",
+			"<distortion_model> must be 'none', 'plumb_bob' or 'kannala_brandt'");
 		cam.distortion = mrpt::img::DistortionModel::none;
 	}
+	ASSERTMSG_(
+		imageCircleFovDeg == 0 || cam.distortion == mrpt::img::DistortionModel::kannala_brandt,
+		"<image_circle_fov_deg> is only valid with the kannala_brandt distortion model");
 
 #if MRPT_VERSION < MIN_MRPT_VERSION_CAMERA_DISTORTION
 	ASSERTMSG_(
