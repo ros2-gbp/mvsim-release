@@ -11,10 +11,13 @@
 // inspects the resulting .rawlog, exercising the whole pipeline (World
 // loading, SceneBuilder, TrajectorySource, ray casting, rawlog I/O).
 
+#include <mrpt/containers/yaml.h>
+#include <mrpt/core/bits_math.h>
 #include <mrpt/io/CFileGZInputStream.h>
 #include <mrpt/maps/CGenericPointsMap.h>
 #include <mrpt/math/CQuaternion.h>
 #include <mrpt/math/wrap2pi.h>
+#include <mrpt/obs/CObservationGPS.h>
 #include <mrpt/obs/CObservationIMU.h>
 #include <mrpt/obs/CObservationOdometry.h>
 #include <mrpt/obs/CObservationPointCloud.h>
@@ -22,6 +25,7 @@
 #include <mrpt/poses/CPose3D.h>
 #include <mrpt/serialization/CArchive.h>
 #include <mrpt/system/filesystem.h>
+#include <mrpt/topography/conversions.h>
 
 #include <algorithm>
 #include <cmath>
@@ -31,7 +35,9 @@
 #include <functional>
 #include <iomanip>
 #include <limits>
+#include <map>
 #include <sstream>
+#include <string>
 #include <vector>
 
 #include "test_utils.h"
@@ -362,11 +368,22 @@ void setEnv(const char* name, const char* value)
 #endif
 }
 
+void unsetEnv(const char* name)
+{
+#ifdef _WIN32
+	_putenv_s(name, "");
+#else
+	unsetenv(name);
+#endif
+}
+
 void removeOutputs(const std::string& rawlog)
 {
 	std::remove(rawlog.c_str());
 	std::remove(gtPath(rawlog, "gt.tum").c_str());
 	std::remove(gtPath(rawlog, "lidar1.gt.tum").c_str());
+	std::remove(gtPath(rawlog, "gt.yaml").c_str());
+	std::remove(gtPath(rawlog, "gps1.gnss.txt").c_str());
 }
 
 void test_realistic_error_model()
@@ -493,6 +510,219 @@ bool samePoints(const std::string& a, const std::string& b)
 		}
 	}
 	return true;
+}
+
+/** Sets every error-model variable of the stock sensor definitions to 0. */
+void resetErrorModelEnv()
+{
+	for (const char* v :
+		 {"sensor_range_std_noise_per_meter", "sensor_beam_divergence_deg",
+		  "sensor_max_incidence_deg", "sensor_mixed_pixel_probability", "sensor_echo_separation",
+		  "sensor_detection_range", "sensor_beam_elevation_std_deg", "sensor_beam_azimuth_std_deg",
+		  "sensor_beam_range_bias_std", "sensor_calibration_seed"})
+	{
+		setEnv(v, "0");
+	}
+}
+
+void test_beam_model()
+{
+	resetErrorModelEnv();
+	const std::string outBase = tempPath("beambase.rawlog");
+	const std::string outBeam1 = tempPath("beam1.rawlog");
+	const std::string outBeam2 = tempPath("beam2.rawlog");
+	const std::string outNear = tempPath("beamnear.rawlog");
+	const std::string outNearLegacy = tempPath("beamnearlegacy.rawlog");
+	const std::string outCutoff = tempPath("beamcutoff.rawlog");
+	const std::string outBad = tempPath("beambad.rawlog");
+	EXPECT_TRUE(runDatasetGen(outBase, "--duration 0.5 --seed 5") == 0);
+
+	setEnv("sensor_beam_divergence_deg", "0.3");
+	setEnv("sensor_echo_separation", "0.5");
+	EXPECT_TRUE(runDatasetGen(outBeam1, "--duration 0.5 --seed 5") == 0);
+	EXPECT_TRUE(runDatasetGen(outBeam2, "--duration 0.5 --seed 5") == 0);
+	// A short detection range drops the far returns, with or without the beam
+	// model:
+	setEnv("sensor_detection_range", "4.0");
+	EXPECT_TRUE(runDatasetGen(outNear, "--duration 0.5 --seed 5") == 0);
+	setEnv("sensor_echo_separation", "0");
+	EXPECT_TRUE(runDatasetGen(outNearLegacy, "--duration 0.5 --seed 5") == 0);
+	setEnv("sensor_detection_range", "0");
+	// The incidence cutoff applies to every sub-ray hit:
+	setEnv("sensor_echo_separation", "0.5");
+	setEnv("sensor_max_incidence_deg", "60");
+	EXPECT_TRUE(runDatasetGen(outCutoff, "--duration 0.5 --seed 5") == 0);
+	setEnv("sensor_max_incidence_deg", "0");
+	// The beam model replaces the mixed returns between neighbor rays, and it
+	// needs a beam divergence:
+	setEnv("sensor_mixed_pixel_probability", "0.5");
+	EXPECT_TRUE(runDatasetGen(outBad, "--duration 0.5 --seed 5") != 0);
+	setEnv("sensor_mixed_pixel_probability", "0");
+	setEnv("sensor_beam_divergence_deg", "0");
+	EXPECT_TRUE(runDatasetGen(outBad, "--duration 0.5 --seed 5") != 0);
+	resetErrorModelEnv();
+
+	EXPECT_FALSE(filesEqual(outBase, outBeam1));
+	EXPECT_TRUE(filesEqual(outBeam1, outBeam2));
+	// Every ray whose axis hits returns, as without the model (up to the
+	// returns that the range noise moves out of the valid interval):
+	const SweepStats base = loadAndInspect(outBase);
+	const SweepStats beam = loadAndInspect(outBeam1);
+	const SweepStats nearOnly = loadAndInspect(outNear);
+	const SweepStats nearLegacy = loadAndInspect(outNearLegacy);
+	const SweepStats cutoff = loadAndInspect(outCutoff);
+	EXPECT_TRUE(base.nObs == beam.nObs);
+	EXPECT_LT(
+		std::abs(static_cast<double>(beam.totalPoints) - static_cast<double>(base.totalPoints)),
+		0.01 * static_cast<double>(base.totalPoints));
+	EXPECT_LT(nearOnly.totalPoints, beam.totalPoints);
+	EXPECT_LT(nearOnly.maxRange, 4.5);
+	EXPECT_LT(nearLegacy.totalPoints, base.totalPoints);
+	EXPECT_LT(nearLegacy.maxRange, 4.5);
+	EXPECT_LT(cutoff.totalPoints, beam.totalPoints);
+
+	for (const auto& f : {outBase, outBeam1, outBeam2, outNear, outNearLegacy, outCutoff, outBad})
+	{
+		removeOutputs(f);
+	}
+}
+
+/** Ground points of a beam-model render against the exact ranges: one plane
+ * stays one echo however oblique, so its returns keep their footprint spread
+ * and their mean range. The demo world labels the ground 1. */
+void test_beam_model_oblique_ground()
+{
+	resetErrorModelEnv();
+	setEnv("sensor_std_noise", "0");
+	const std::string outExact = tempPath("beamexact.rawlog");
+	const std::string outBeam = tempPath("beamground.rawlog");
+	EXPECT_TRUE(runDatasetGen(outExact, "--duration 0.5 --seed 3 --labels") == 0);
+	// A separation far below the range spread of the footprint on the ground:
+	setEnv("sensor_beam_divergence_deg", "0.3");
+	setEnv("sensor_echo_separation", "0.05");
+	EXPECT_TRUE(runDatasetGen(outBeam, "--duration 0.5 --seed 3 --labels") == 0);
+	resetErrorModelEnv();
+	setEnv("sensor_std_noise", "0.005");
+
+	const auto exact = loadSweeps(outExact);
+	const auto beam = loadSweeps(outBeam);
+	EXPECT_TRUE(exact.size() == beam.size() && !exact.empty());
+	// Per ring: count, sum and sum of squares of the range error, and the
+	// relative errors, over the ground beyond 8 m. Errors over 1 m are returns
+	// from another object at the edge of the footprint, counted apart.
+	struct RingStats
+	{
+		size_t n = 0;
+		double sum = 0;
+		double sumSq = 0;
+		double sumRel = 0;
+	};
+	std::map<int, RingStats> rings;
+	size_t nOther = 0;
+	size_t nGround = 0;
+	for (size_t s = 0; s < std::min(exact.size(), beam.size()); s++)
+	{
+		const auto& a = exact[s].pts;
+		const auto& b = beam[s].pts;
+		// The same rays return, in the same order:
+		EXPECT_TRUE(a && b && a->size() == b->size());
+		if (!a || !b || a->size() != b->size())
+		{
+			continue;
+		}
+		for (size_t i = 0; i < a->size(); i++)
+		{
+			if (a->getPointField_uint16(i, "label") != 1)
+			{
+				continue;
+			}
+			float ax = 0;
+			float ay = 0;
+			float az = 0;
+			float bx = 0;
+			float by = 0;
+			float bz = 0;
+			a->getPoint(i, ax, ay, az);
+			b->getPoint(i, bx, by, bz);
+			const double ra = std::sqrt(ax * ax + ay * ay + az * az);
+			if (ra < 8.0)
+			{
+				continue;
+			}
+			nGround++;
+			const double d = std::sqrt(bx * bx + by * by + bz * bz) - ra;
+			if (std::abs(d) > 1.0)
+			{
+				nOther++;
+				continue;
+			}
+			RingStats& rs = rings[a->getPointField_uint16(i, "ring")];
+			rs.n++;
+			rs.sum += d;
+			rs.sumSq += d * d;
+			rs.sumRel += d / ra;
+		}
+	}
+	EXPECT_GT(nGround, 100U);
+	EXPECT_LT(nOther, nGround / 50);
+	size_t nRings = 0;
+	for (const auto& [ring, rs] : rings)
+	{
+		if (rs.n < 50)
+		{
+			continue;
+		}
+		nRings++;
+		const double mean = rs.sum / static_cast<double>(rs.n);
+		const double stdDev = std::sqrt(std::max(0.0, rs.sumSq / rs.n - mean * mean));
+		std::printf(
+			"Beam model, ground ring %d: %zu points, range error mean %.3f m, std %.3f m\n", ring,
+			rs.n, mean, stdDev);
+		// The footprint spread (capped at 0.15 m: std 0.043 m) is still there:
+		EXPECT_GT(stdDev, 0.03);
+		EXPECT_LT(stdDev, 0.1);
+		// No range jump to a part of the footprint, beyond the power weighting:
+		EXPECT_LT(std::abs(rs.sumRel / static_cast<double>(rs.n)), 0.03);
+	}
+	EXPECT_GT(nRings, 1U);
+
+	removeOutputs(outExact);
+	removeOutputs(outBeam);
+}
+
+/** Mixed echoes at depth edges: labeled as such if asked for, a small share
+ * of the points, and labels do not change the samples. */
+void test_beam_model_mixed_labels()
+{
+	resetErrorModelEnv();
+	const std::string outMixed = tempPath("beammixed.rawlog");
+	const std::string outMixedPlain = tempPath("beammixedplain.rawlog");
+	setEnv("sensor_beam_divergence_deg", "0.3");
+	setEnv("sensor_echo_separation", "1.0");
+	EXPECT_TRUE(runDatasetGen(outMixedPlain, "--duration 0.5 --seed 9") == 0);
+	EXPECT_TRUE(
+		runDatasetGen(outMixed, "--duration 0.5 --seed 9 --labels --mixed-return-label 99") == 0);
+	resetErrorModelEnv();
+	EXPECT_TRUE(samePoints(outMixedPlain, outMixed));
+	size_t nMixed = 0;
+	size_t nPoints = 0;
+	for (const auto& sweep : loadSweeps(outMixed))
+	{
+		const auto& pts = sweep.pts;
+		for (size_t i = 0; pts && i < pts->size(); i++)
+		{
+			nPoints++;
+			if (pts->getPointField_uint16(i, "label") == 99)
+			{
+				nMixed++;
+				EXPECT_TRUE(pts->getPointField_uint16(i, "instance") == 0);
+			}
+		}
+	}
+	EXPECT_GT(nMixed, 0U);
+	EXPECT_LT(nMixed, nPoints / 20);
+	removeOutputs(outMixed);
+	removeOutputs(outMixedPlain);
 }
 
 // The demo world labels the ground 1, the pillars 2 (instances 1-3) and the
@@ -994,6 +1224,828 @@ void test_imu_lever_arm()
 	std::remove(gtPath(out, "lidar1.gt.tum").c_str());
 }
 
+/** The sensor ground truth YAML file of a rawlog. */
+mrpt::containers::yaml loadGroundTruth(const std::string& rawlog)
+{
+	return mrpt::containers::yaml::FromFile(gtPath(rawlog, "gt.yaml"));
+}
+
+/** Every observation of a rawlog, in file order. */
+std::vector<mrpt::obs::CObservation::Ptr> loadObservations(const std::string& rawlogPath)
+{
+	std::vector<mrpt::obs::CObservation::Ptr> out;
+	mrpt::io::CFileGZInputStream f(rawlogPath);
+	auto arch = mrpt::serialization::archiveFrom(f);
+	for (;;)
+	{
+		mrpt::serialization::CSerializable::Ptr obj;
+		try
+		{
+			arch >> obj;
+		}
+		catch (const std::exception&)
+		{
+			break;	// EOF
+		}
+		if (!obj)
+		{
+			break;
+		}
+		if (auto obs = std::dynamic_pointer_cast<mrpt::obs::CObservation>(obj); obs)
+		{
+			out.push_back(obs);
+		}
+	}
+	return out;
+}
+
+/** One row of a GNSS epochs file. */
+struct GnssEpoch
+{
+	double t = 0;
+	double skyFraction = 0;
+	std::string quality;
+	mrpt::math::TPoint3D error;
+	mrpt::math::TPoint3D correlated;
+	mrpt::math::TPoint3D offset;
+};
+
+/** The rows of a GNSS epochs file ("nan" values included). */
+std::vector<GnssEpoch> loadGnssEpochs(const std::string& path)
+{
+	std::vector<GnssEpoch> rows;
+	std::ifstream f(path);
+	std::string line;
+	int lineNumber = 0;
+	const auto fail = [&](const char* what)
+	{
+		std::fprintf(stderr, "FAIL %s:%d: %s\n", path.c_str(), lineNumber, what);
+		++g_failures;
+	};
+	while (std::getline(f, line))
+	{
+		lineNumber++;
+		if (line.empty() || line[0] == '#')
+		{
+			continue;
+		}
+		std::istringstream ss(line);
+		std::vector<std::string> tok;
+		std::string w;
+		while (ss >> w)
+		{
+			tok.push_back(w);
+		}
+		if (tok.size() != 12)
+		{
+			fail("not 12 columns");
+			continue;
+		}
+		const auto v = [&](size_t i)
+		{
+			char* end = nullptr;
+			const double x = std::strtod(tok[i].c_str(), &end);
+			if (end == tok[i].c_str() || *end != '\0')
+			{
+				fail("not a number");
+			}
+			return x;
+		};
+		GnssEpoch e;
+		e.t = v(0);
+		e.skyFraction = v(1);
+		e.quality = tok[2];
+		e.error = {v(3), v(4), v(5)};
+		e.correlated = {v(6), v(7), v(8)};
+		e.offset = {v(9), v(10), v(11)};
+		rows.push_back(e);
+	}
+	return rows;
+}
+
+void test_ground_truth_beam_errors()
+{
+	// Per-beam errors only, no range noise, so that ground returns follow
+	// the ground truth exactly:
+	resetErrorModelEnv();
+	setEnv("sensor_std_noise", "0");
+	setEnv("sensor_beam_elevation_std_deg", "0.5");
+	setEnv("sensor_beam_azimuth_std_deg", "0.2");
+	setEnv("sensor_beam_range_bias_std", "0.05");
+	setEnv("sensor_calibration_seed", "3");
+	const std::string out = tempPath("beamgt.rawlog");
+	EXPECT_TRUE(runDatasetGen(out, "--duration 0.3 --seed 1 --shutter global") == 0);
+	resetErrorModelEnv();
+	unsetEnv("sensor_std_noise");
+
+	const auto gt = loadGroundTruth(out);
+	EXPECT_TRUE(gt["format"].as<std::string>() == "mvsim/dataset_gt/1");
+	const auto& lidar = gt["sensors"]["lidar1"];
+	EXPECT_TRUE(lidar["type"].as<std::string>() == "lidar3d");
+	EXPECT_NEAR(lidar["pose_in_vehicle"]["xyz"](2).as<double>(), kLidarZ, 1e-12);
+	const auto& intr = lidar["intrinsics"];
+	const int nRings = intr["rings"].as<int>();
+	EXPECT_TRUE(nRings == 16);
+	EXPECT_NEAR(intr["beam_error_std"]["elevation_deg"].as<double>(), 0.5, 1e-12);
+	EXPECT_TRUE(intr["calibration_seed"].as<int>() == 3);
+
+	std::vector<double> elev;
+	std::vector<double> dElev;
+	std::vector<double> dRange;
+	double maxAbsDAz = 0;
+	for (int r = 0; r < nRings; r++)
+	{
+		elev.push_back(intr["elevations_deg"](r).as<double>());
+		const auto& row = intr["beam_errors"](r);
+		EXPECT_TRUE(row["ring"].as<int>() == r);
+		dElev.push_back(row["d_elevation_deg"].as<double>());
+		dRange.push_back(row["d_range_m"].as<double>());
+		maxAbsDAz = std::max(maxAbsDAz, std::abs(row["d_azimuth_deg"].as<double>()));
+	}
+	EXPECT_GT(maxAbsDAz, 0.0);
+
+	// Ground returns: the ray samples the ground at the perturbed elevation
+	// and reports that range plus the bias, along the nominal direction:
+	size_t nGround = 0;
+	size_t nMatchGt = 0;
+	size_t nMatchNominal = 0;
+	for (const auto& sw : loadSweeps(out))
+	{
+		for (size_t i = 0; i < sw.pts->size(); i++)
+		{
+			const auto ring = sw.pts->getPointField_uint16(i, "ring");
+			if (elev.at(ring) > -5.0)
+			{
+				continue;
+			}
+			float x;
+			float y;
+			float z;
+			sw.pts->getPoint(i, x, y, z);
+			const double range = std::sqrt(double(x) * x + double(y) * y + double(z) * z);
+			const double eTrue = mrpt::DEG2RAD(elev[ring] + dElev[ring]);
+			const double expected = kLidarZ / std::sin(-eTrue) + dRange[ring];
+			const double nominal = kLidarZ / std::sin(-mrpt::DEG2RAD(elev[ring]));
+			nGround++;
+			nMatchGt += std::abs(range - expected) < 1e-4 ? 1 : 0;
+			nMatchNominal += std::abs(range - nominal) < 1e-4 ? 1 : 0;
+		}
+	}
+	EXPECT_GT(nGround, 1000);
+	EXPECT_GT(nMatchGt, 0.8 * nGround);
+	EXPECT_LT(nMatchNominal, 0.05 * nGround);
+
+	removeOutputs(out);
+}
+
+void test_ground_truth_imu_errors()
+{
+	const std::vector<std::pair<const char*, const char*>> vars = {
+		{"sensor_angular_velocity_white_noise_std_noise", "0"},
+		{"sensor_linear_acceleration_white_noise_std_noise", "0"},
+		{"sensor_angular_velocity_bias", "0.01 -0.02 0.03"},
+		{"sensor_linear_acceleration_bias", "0.1 0.2 -0.3"},
+		{"sensor_angular_velocity_scale", "0.9"},
+		{"sensor_linear_acceleration_scale", "1.0 1.0 1.05"},
+		{"sensor_linear_acceleration_misalignment", "0 0.01 0 -0.02 0 0"}};
+	for (const auto& [name, value] : vars)
+	{
+		setEnv(name, value);
+	}
+	const std::string out = tempPath("imugt.rawlog");
+	const std::string outIdeal = tempPath("imugtideal.rawlog");
+	EXPECT_TRUE(runDatasetGen(out, "--duration 0.5 --seed 1 --shutter global") == 0);
+	EXPECT_TRUE(runDatasetGen(outIdeal, "--duration 0.5 --seed 1 --noiseless") == 0);
+	for (const auto& [name, value] : vars)
+	{
+		unsetEnv(name);
+	}
+
+	// The demo trajectory has constant velocity: the true readings are
+	// w = 0 and f = (0, 0, g).
+	constexpr double kG = 9.81;
+	const mrpt::math::TVector3D fExpected(0.01 * kG + 0.1, -0.02 * kG + 0.2, 1.05 * kG - 0.3);
+	int nImu = 0;
+	double maxErr = 0;
+	for (const auto& obs : loadObservations(out))
+	{
+		auto imu = std::dynamic_pointer_cast<mrpt::obs::CObservationIMU>(obs);
+		if (!imu)
+		{
+			continue;
+		}
+		nImu++;
+		maxErr = std::max(maxErr, std::abs(imu->get(mrpt::obs::IMU_WX) - 0.01));
+		maxErr = std::max(maxErr, std::abs(imu->get(mrpt::obs::IMU_WY) + 0.02));
+		maxErr = std::max(maxErr, std::abs(imu->get(mrpt::obs::IMU_WZ) - 0.03));
+		maxErr = std::max(maxErr, std::abs(imu->get(mrpt::obs::IMU_X_ACC) - fExpected.x));
+		maxErr = std::max(maxErr, std::abs(imu->get(mrpt::obs::IMU_Y_ACC) - fExpected.y));
+		maxErr = std::max(maxErr, std::abs(imu->get(mrpt::obs::IMU_Z_ACC) - fExpected.z));
+	}
+	EXPECT_GT(nImu, 5);
+	EXPECT_LT(maxErr, 1e-6);
+
+	const auto gt = loadGroundTruth(out);
+	const auto& acc = gt["sensors"]["imu1"]["intrinsics"]["accelerometer"];
+	EXPECT_NEAR(acc["scale"](2).as<double>(), 1.05, 1e-12);
+	EXPECT_NEAR(acc["bias"](1).as<double>(), 0.2, 1e-12);
+	EXPECT_NEAR(acc["misalignment"](0)(2).as<double>(), 0.01, 1e-12);
+	EXPECT_NEAR(acc["sensitivity_matrix"](1)(2).as<double>(), -0.02, 1e-12);
+	EXPECT_NEAR(acc["sensitivity_matrix"](2)(2).as<double>(), 1.05, 1e-12);
+	// Without a bias random walk, no bias time series is written:
+	EXPECT_FALSE(mrpt::system::fileExists(gtPath(out, "imu1.bias.txt")));
+
+	// --noiseless removes the deterministic errors too:
+	const auto gtIdeal = loadGroundTruth(outIdeal);
+	const auto& accIdeal = gtIdeal["sensors"]["imu1"]["intrinsics"]["accelerometer"];
+	EXPECT_NEAR(accIdeal["scale"](2).as<double>(), 1.0, 1e-12);
+	EXPECT_NEAR(accIdeal["bias"](1).as<double>(), 0.0, 1e-12);
+
+	for (const auto& f : {out, outIdeal})
+	{
+		removeOutputs(f);
+	}
+}
+
+/** A copy of the demo world (in a temporary file) whose IMU is named
+ * `name`. */
+std::string demoWorldWithImuNamed(const std::string& name)
+{
+	std::ifstream in(kWorld);
+	std::stringstream ss;
+	ss << in.rdbuf();
+	std::string xml = ss.str();
+	const std::string rel = "../definitions/";
+	const std::string defs = std::string(MVSIM_TUTORIAL_DIR) + "/" + rel;
+	for (size_t pos = xml.find(rel); pos != std::string::npos;
+		 pos = xml.find(rel, pos + defs.size()))
+	{
+		xml.replace(pos, rel.size(), defs);
+	}
+	const std::string imu = "sensor_name=\"imu1\"";
+	const size_t pos = xml.find(imu);
+	EXPECT_TRUE(pos != std::string::npos);
+	if (pos != std::string::npos)
+	{
+		xml.replace(pos, imu.size(), "sensor_name=\"" + name + "\"");
+	}
+	const std::string path = tempPath(name + ".world.xml");
+	std::ofstream(path) << xml;
+	return path;
+}
+
+void test_clock_offsets()
+{
+	const std::string outA = tempPath("clockA.rawlog");
+	const std::string outB = tempPath("clockB.rawlog");
+	EXPECT_TRUE(runDatasetGen(outA, "--duration 0.5 --seed 2") == 0);
+	EXPECT_TRUE(
+		runDatasetGen(
+			outB,
+			"--duration 0.5 --seed 2 --clock-offset lidar1=0.02 --clock-offset imu1=0.004 "
+			"--clock-offset odom=0.01") == 0);
+
+	// Same data, stamps shifted per sensor, and still in stamp order:
+	const auto obsA = loadObservations(outA);
+	const auto obsB = loadObservations(outB);
+	std::map<std::string, std::vector<mrpt::obs::CObservation::Ptr>> byLabelA;
+	std::map<std::string, std::vector<mrpt::obs::CObservation::Ptr>> byLabelB;
+	for (const auto& o : obsA)
+	{
+		byLabelA[o->sensorLabel].push_back(o);
+	}
+	double lastT = -1e300;
+	bool chronological = true;
+	for (const auto& o : obsB)
+	{
+		byLabelB[o->sensorLabel].push_back(o);
+		const double t = mrpt::Clock::toDouble(o->timestamp);
+		chronological = chronological && t >= lastT;
+		lastT = t;
+	}
+	EXPECT_TRUE(chronological);
+	// The LiDAR is now stamped after the odometry sampled with it, but both
+	// share the noise RNG: the data must not change.
+	const std::map<std::string, double> offsets = {
+		{"lidar1", 0.02}, {"imu1", 0.004}, {"odom", 0.01}};
+	for (const auto& [label, offset] : offsets)
+	{
+		const auto& a = byLabelA[label];
+		const auto& b = byLabelB[label];
+		EXPECT_TRUE(!a.empty() && a.size() == b.size());
+		for (size_t i = 0; i < std::min(a.size(), b.size()); i++)
+		{
+			const double dt =
+				1e-7 * static_cast<double>((b[i]->timestamp - a[i]->timestamp).count());
+			EXPECT_NEAR(dt, offset, 1e-7);
+		}
+	}
+	const auto& imuA = byLabelA["imu1"];
+	const auto& imuB = byLabelB["imu1"];
+	if (!imuA.empty() && imuA.size() == imuB.size())
+	{
+		auto a = std::dynamic_pointer_cast<mrpt::obs::CObservationIMU>(imuA.back());
+		auto b = std::dynamic_pointer_cast<mrpt::obs::CObservationIMU>(imuB.back());
+		EXPECT_TRUE(a && b && a->get(mrpt::obs::IMU_Z_ACC) == b->get(mrpt::obs::IMU_Z_ACC));
+	}
+	const auto& lidarA = byLabelA["lidar1"];
+	const auto& lidarB = byLabelB["lidar1"];
+	for (size_t i = 0; i < std::min(lidarA.size(), lidarB.size()); i++)
+	{
+		auto a = std::dynamic_pointer_cast<mrpt::obs::CObservationPointCloud>(lidarA[i]);
+		auto b = std::dynamic_pointer_cast<mrpt::obs::CObservationPointCloud>(lidarB[i]);
+		EXPECT_TRUE(a && b && a->pointcloud->size() == b->pointcloud->size());
+		if (!a || !b || a->pointcloud->size() != b->pointcloud->size())
+		{
+			continue;
+		}
+		bool same = true;
+		for (size_t k = 0; k < a->pointcloud->size(); k++)
+		{
+			float ax;
+			float ay;
+			float az;
+			float bx;
+			float by;
+			float bz;
+			a->pointcloud->getPoint(k, ax, ay, az);
+			b->pointcloud->getPoint(k, bx, by, bz);
+			same = same && ax == bx && ay == by && az == bz;
+		}
+		EXPECT_TRUE(same);
+	}
+	const auto& odomA = byLabelA["odom"];
+	const auto& odomB = byLabelB["odom"];
+	if (!odomA.empty() && odomA.size() == odomB.size())
+	{
+		auto a = std::dynamic_pointer_cast<mrpt::obs::CObservationOdometry>(odomA.back());
+		auto b = std::dynamic_pointer_cast<mrpt::obs::CObservationOdometry>(odomB.back());
+		EXPECT_TRUE(a && b && a->odometry == b->odometry);
+	}
+	EXPECT_NEAR(
+		loadGroundTruth(outB)["sensors"]["imu1"]["clock_offset_s"].as<double>(), 0.004, 1e-15);
+
+	// Errors: unknown stream, malformed value:
+	const std::string outC = tempPath("clockC.rawlog");
+	EXPECT_FALSE(runDatasetGen(outC, "--duration 0.2 --clock-offset nope=0.1") == 0);
+	EXPECT_FALSE(runDatasetGen(outC, "--duration 0.2 --clock-offset imu1=abc") == 0);
+	EXPECT_FALSE(runDatasetGen(outC, "--duration 0.2 --clock-offset imu1=910000000000") == 0);
+	EXPECT_FALSE(runDatasetGen(outC, "--duration 0.2 --clock-offset imu1=9e12") == 0);
+	// A sensor named as the odometry stream is rejected, before any output
+	// is written:
+	EXPECT_TRUE(runDatasetGen(kWorld, kTraj, outC, "--duration 0.2") == 0);
+	const std::string outCopy = tempPath("clockCcopy.rawlog");
+	{
+		std::ifstream in(outC, std::ios::binary);
+		std::ofstream(outCopy, std::ios::binary) << in.rdbuf();
+	}
+	const std::string worldOdom = demoWorldWithImuNamed("odom");
+	EXPECT_FALSE(runDatasetGen(worldOdom, kTraj, outC, "--duration 0.2") == 0);
+	EXPECT_TRUE(filesEqual(outC, outCopy));
+	std::remove(worldOdom.c_str());
+	std::remove(outCopy.c_str());
+
+	// Labels that YAML would read as numbers stay strings:
+	const std::string worldNum = demoWorldWithImuNamed("1_000");
+	EXPECT_TRUE(runDatasetGen(worldNum, kTraj, outC, "--duration 0.2") == 0);
+	{
+		std::ifstream in(gtPath(outC, "gt.yaml"));
+		std::stringstream ss;
+		ss << in.rdbuf();
+		EXPECT_TRUE(ss.str().find("\n  \"1_000\":\n") != std::string::npos);
+		const auto gt = loadGroundTruth(outC);
+		EXPECT_TRUE(gt["sensors"]["1_000"]["frame_id"].as<std::string>() == "1_000");
+	}
+	std::remove(worldNum.c_str());
+
+	for (const auto& f : {outA, outB, outC})
+	{
+		removeOutputs(f);
+	}
+}
+
+void test_gnss_generator()
+{
+	// Exact readings (zero noise), an RTK float episode (with a position jump
+	// inside), a false fix and an outage. Event times are relative to the
+	// trajectory start, and away from the 0.1 s sample times.
+	const std::string world = tempPath("gnss.world.xml");
+	{
+		std::ofstream f(world);
+		f << R"(<mvsim_world version="1.0">
+  <georeference> <latitude>36.0</latitude> <longitude>-2.0</longitude> <height>100.0</height> </georeference>
+  <element class="horizontal_plane">
+    <x_min>-20</x_min> <y_min>-20</y_min> <x_max>20</x_max> <y_max>20</y_max> <z>0</z>
+  </element>
+  <vehicle name="r1">
+    <dynamics class="differential">
+      <l_wheel pos="0  0.3" mass="1.0" width="0.05" diameter="0.20" />
+      <r_wheel pos="0 -0.3" mass="1.0" width="0.05" diameter="0.20" />
+      <chassis mass="10.0" zmin="0.05" zmax="0.25" />
+    </dynamics>
+    <init_pose>0 0 0</init_pose>
+    <sensor class="lidar3d" name="lidar1">
+      <pose_3d>0 0 0.75 0 0 0</pose_3d>
+      <vert_nrays>8</vert_nrays> <vert_fov_degrees>30</vert_fov_degrees> <horz_nrays>360</horz_nrays>
+      <sensor_period>0.1</sensor_period> <range_std_noise>0</range_std_noise>
+    </sensor>
+    <sensor class="gnss" name="gps1">
+      <pose_3d>0.2 0.1 1.5 0 0 0</pose_3d>
+      <sensor_period>0.1</sensor_period>
+      <horizontal_std_noise>0</horizontal_std_noise> <vertical_std_noise>0</vertical_std_noise>
+      <fix_type>rtk_fixed</fix_type>
+      <event start="0.25" end="0.55" fix_type="rtk_float" horizontal_std_noise="0.3" vertical_std_noise="0.5" />
+      <event start="0.35" end="0.45" offset="0 0 1.0" />
+      <event start="0.55" end="0.75" offset="2.0 -1.0 0.5" />
+      <event start="0.75" end="0.95" outage="true" />
+    </sensor>
+  </vehicle>
+</mvsim_world>
+)";
+	}
+	const std::string out = tempPath("gnss.rawlog");
+	const std::string outIdeal = tempPath("gnssideal.rawlog");
+	EXPECT_TRUE(runDatasetGen(world, kTraj, out, "--duration 1.2 --seed 3") == 0);
+	EXPECT_TRUE(runDatasetGen(world, kTraj, outIdeal, "--duration 1.2 --seed 3 --noiseless") == 0);
+
+	const mrpt::topography::TGeodeticCoords ref(36.0, -2.0, 100.0);
+	const auto check = [&](const std::string& rawlog, bool falseFix)
+	{
+		int nGnss = 0;
+		int nFloat = 0;
+		int nFalse = 0;
+		std::vector<mrpt::math::TPoint3D> errors;
+		for (const auto& obs : loadObservations(rawlog))
+		{
+			auto gps = std::dynamic_pointer_cast<mrpt::obs::CObservationGPS>(obs);
+			if (!gps)
+			{
+				continue;
+			}
+			nGnss++;
+			EXPECT_NEAR(gps->sensorPose.z(), 1.5, 1e-12);
+			const double tRel = mrpt::Clock::toDouble(gps->timestamp) - kTrajT0;
+			const auto& gga = gps->getMsgByClass<mrpt::obs::gnss::Message_NMEA_GGA>().fields;
+			mrpt::math::TPoint3D enu;
+			mrpt::topography::geodeticToENU_WGS84(
+				mrpt::topography::TGeodeticCoords(
+					gga.latitude_degrees, gga.longitude_degrees, gga.altitude_meters),
+				enu, ref);
+			// The vehicle moves along +X at 1 m/s from the origin:
+			const mrpt::math::TPoint3D antenna(tRel + 0.2, 0.1, 1.5);
+			errors.push_back(enu - antenna);
+			if (tRel > 0.25 && tRel < 0.55)
+			{
+				nFloat++;
+				EXPECT_TRUE(gps->fix_type == mrpt::obs::GnssFixType::RTK_FLOAT);
+				EXPECT_TRUE(gga.fix_quality == 5);
+				EXPECT_NEAR((*gps->covariance_enu)(0, 0), 0.09, 1e-12);
+				EXPECT_NEAR((*gps->covariance_enu)(2, 2), 0.25, 1e-12);
+				continue;
+			}
+			EXPECT_TRUE(gps->fix_type == mrpt::obs::GnssFixType::RTK_FIXED);
+			EXPECT_TRUE(gga.fix_quality == 4);
+			EXPECT_NEAR((*gps->covariance_enu)(0, 0), 0.0, 1e-12);
+			mrpt::math::TPoint3D err = enu - antenna;
+			if (tRel > 0.55 && tRel < 0.75 && falseFix)
+			{
+				nFalse++;
+				err = err - mrpt::math::TPoint3D(2.0, -1.0, 0.5);
+			}
+			EXPECT_LT(err.norm(), 1e-3);
+		}
+		// 13 samples in [0, 1.2] s, minus 2 in the outage:
+		EXPECT_TRUE(nGnss == 11);
+		EXPECT_TRUE(nFloat == 3);
+		EXPECT_TRUE(nFalse == (falseFix ? 2 : 0));
+
+		// The epochs file: every epoch, with the errors of the readings
+		const auto epochs = loadGnssEpochs(gtPath(rawlog, "gps1.gnss.txt"));
+		EXPECT_TRUE(epochs.size() == 13);
+		size_t iReading = 0;
+		int nOutage = 0;
+		for (const auto& e : epochs)
+		{
+			EXPECT_TRUE(std::isnan(e.skyFraction));
+			if (e.quality == "outage")
+			{
+				nOutage++;
+				EXPECT_TRUE(std::isnan(e.error.x));
+				continue;
+			}
+			const double tRel = e.t - kTrajT0;
+			EXPECT_TRUE(e.quality == (tRel > 0.25 && tRel < 0.55 ? "rtk_float" : "rtk_fixed"));
+			if (iReading < errors.size())
+			{
+				EXPECT_LT((e.error - errors[iReading]).norm(), 1e-6);
+			}
+			iReading++;
+			EXPECT_TRUE(e.correlated == mrpt::math::TPoint3D(0, 0, 0));
+			const bool jump = falseFix && tRel > 0.55 && tRel < 0.75;
+			EXPECT_NEAR(e.offset.x, jump ? 2.0 : 0.0, 1e-12);
+		}
+		EXPECT_TRUE(nOutage == 2);
+	};
+	check(out, true);
+	check(outIdeal, false);
+
+	const auto gt = loadGroundTruth(out);
+	const auto& gnss = gt["sensors"]["gps1"];
+	EXPECT_TRUE(gnss["type"].as<std::string>() == "gnss");
+	EXPECT_NEAR(gnss["pose_in_vehicle"]["xyz"](0).as<double>(), 0.2, 1e-12);
+	EXPECT_NEAR(gnss["rate_hz"].as<double>(), 10.0, 1e-9);
+	// The values in effect over each interval, overlaps included:
+	const auto& episodes = gnss["intrinsics"]["episodes"];
+	EXPECT_TRUE(episodes.size() == 5);
+	const std::vector<std::string> qualities = {
+		"rtk_float", "rtk_float", "rtk_float", "rtk_fixed", "outage"};
+	for (size_t i = 0; i < std::min<size_t>(episodes.size(), qualities.size()); i++)
+	{
+		EXPECT_TRUE(episodes(i)["quality"].as<std::string>() == qualities[i]);
+	}
+	EXPECT_NEAR(episodes(1)["t_start"].as<double>(), kTrajT0 + 0.35, 1e-6);
+	EXPECT_NEAR(episodes(1)["horizontal_std"].as<double>(), 0.3, 1e-12);
+	EXPECT_NEAR(episodes(1)["injected_error_m"](2).as<double>(), 1.0, 1e-12);
+	EXPECT_NEAR(episodes(2)["injected_error_m"](2).as<double>(), 0.0, 1e-12);
+	EXPECT_NEAR(episodes(3)["t_start"].as<double>(), kTrajT0 + 0.55, 1e-6);
+	EXPECT_NEAR(episodes(3)["horizontal_std"].as<double>(), 0.0, 1e-12);
+	EXPECT_NEAR(episodes(3)["injected_error_m"](0).as<double>(), 2.0, 1e-12);
+	const auto& intr = gnss["intrinsics"];
+	EXPECT_NEAR(intr["correlated_error"]["horizontal_std"].as<double>(), 0.0, 0);
+	EXPECT_TRUE(!intr["sky_visibility"]["enabled"].as<bool>());
+	// Relative to the dataset directory:
+	EXPECT_TRUE(mrpt::system::fileExists(
+		mrpt::system::extractFileDirectory(out) + "/" + intr["epochs_file"].as<std::string>()));
+
+	for (const auto& f : {out, outIdeal})
+	{
+		removeOutputs(f);
+	}
+	std::remove(world.c_str());
+}
+
+/** A world for the GNSS tests: ground, a small lidar, the GNSS sensor with
+ * `gnssTags` at (0, 0, 1.5) on the vehicle, and `extraElements`. */
+std::string writeGnssWorld(
+	const std::string& name, const std::string& gnssTags, const std::string& extraElements)
+{
+	const std::string world = tempPath(name + ".world.xml");
+	std::ofstream f(world);
+	f << R"(<mvsim_world version="1.0">
+  <georeference> <latitude>36.0</latitude> <longitude>-2.0</longitude> <height>100.0</height> </georeference>
+  <element class="horizontal_plane">
+    <x_min>-20</x_min> <y_min>-20</y_min> <x_max>20</x_max> <y_max>20</y_max> <z>0</z>
+  </element>
+  )" << extraElements
+	  << R"(
+  <vehicle name="r1">
+    <dynamics class="differential">
+      <l_wheel pos="0  0.3" mass="1.0" width="0.05" diameter="0.20" />
+      <r_wheel pos="0 -0.3" mass="1.0" width="0.05" diameter="0.20" />
+      <chassis mass="10.0" zmin="0.05" zmax="0.25" />
+    </dynamics>
+    <init_pose>0 0 0</init_pose>
+    <sensor class="lidar3d" name="lidar1">
+      <pose_3d>0 0 0.75 0 0 0</pose_3d>
+      <vert_nrays>8</vert_nrays> <vert_fov_degrees>30</vert_fov_degrees> <horz_nrays>360</horz_nrays>
+      <sensor_period>0.1</sensor_period> <range_std_noise>0</range_std_noise>
+    </sensor>
+    <sensor class="gnss" name="gps1">
+      <pose_3d>0 0 1.5 0 0 0</pose_3d>
+      <sensor_period>0.1</sensor_period>
+      )"
+	  << gnssTags << R"(
+    </sensor>
+  </vehicle>
+</mvsim_world>
+)";
+	return world;
+}
+
+void test_gnss_correlated_error()
+{
+	const std::string world = writeGnssWorld(
+		"gnsscorr",
+		"<horizontal_std_noise>0</horizontal_std_noise> <vertical_std_noise>0</vertical_std_noise>"
+		"<correlated_horizontal_std>0.5</correlated_horizontal_std>"
+		"<correlated_vertical_std>1.0</correlated_vertical_std>"
+		"<correlated_time_constant>20</correlated_time_constant>",
+		"");
+	const std::string out = tempPath("gnsscorr.rawlog");
+	const std::string outB = tempPath("gnsscorr_b.rawlog");
+	const std::string out2 = tempPath("gnsscorr2.rawlog");
+	const std::string outIdeal = tempPath("gnsscorrideal.rawlog");
+	EXPECT_TRUE(runDatasetGen(world, kTraj, out, "--duration 4 --seed 3") == 0);
+	EXPECT_TRUE(runDatasetGen(world, kTraj, outB, "--duration 4 --seed 3") == 0);
+	EXPECT_TRUE(runDatasetGen(world, kTraj, out2, "--duration 4 --seed 3 --noise-scale 2") == 0);
+	EXPECT_TRUE(runDatasetGen(world, kTraj, outIdeal, "--duration 4 --seed 3 --noiseless") == 0);
+	EXPECT_TRUE(filesEqual(out, outB));
+	EXPECT_TRUE(filesEqual(gtPath(out, "gps1.gnss.txt"), gtPath(outB, "gps1.gnss.txt")));
+
+	// The readings are off by the correlated error only, which changes
+	// slowly (0.1 s apart with tau = 20 s: ~5 cm per horizontal axis, ~10 cm
+	// vertically; about 1.7 m if it were white noise):
+	const mrpt::topography::TGeodeticCoords ref(36.0, -2.0, 100.0);
+	std::vector<mrpt::math::TPoint3D> errors;
+	for (const auto& obs : loadObservations(out))
+	{
+		auto gps = std::dynamic_pointer_cast<mrpt::obs::CObservationGPS>(obs);
+		if (!gps)
+		{
+			continue;
+		}
+		const double tRel = mrpt::Clock::toDouble(gps->timestamp) - kTrajT0;
+		const auto& gga = gps->getMsgByClass<mrpt::obs::gnss::Message_NMEA_GGA>().fields;
+		mrpt::math::TPoint3D enu;
+		mrpt::topography::geodeticToENU_WGS84(
+			mrpt::topography::TGeodeticCoords(
+				gga.latitude_degrees, gga.longitude_degrees, gga.altitude_meters),
+			enu, ref);
+		errors.push_back(enu - mrpt::math::TPoint3D(tRel, 0, 1.5));
+		// Reported: the stationary sigmas of the error
+		const auto cov = gps->covariance_enu.value_or(mrpt::math::CMatrixDouble33());
+		EXPECT_NEAR(cov(0, 0), 0.25, 1e-12);
+		EXPECT_NEAR(cov(2, 2), 1.0, 1e-12);
+	}
+	const auto epochs = loadGnssEpochs(gtPath(out, "gps1.gnss.txt"));
+	const auto epochs2 = loadGnssEpochs(gtPath(out2, "gps1.gnss.txt"));
+	const auto epochsIdeal = loadGnssEpochs(gtPath(outIdeal, "gps1.gnss.txt"));
+	EXPECT_TRUE(errors.size() == 41);
+	EXPECT_TRUE(epochs.size() == errors.size());
+	EXPECT_TRUE(epochs2.size() == errors.size());
+	EXPECT_TRUE(epochsIdeal.size() == errors.size());
+	double maxNorm = 0;
+	double maxStep = 0;
+	for (size_t i = 0; i < std::min(epochs.size(), errors.size()); i++)
+	{
+		EXPECT_LT((epochs[i].error - errors[i]).norm(), 1e-6);
+		EXPECT_LT((epochs[i].correlated - errors[i]).norm(), 1e-6);
+		maxNorm = std::max(maxNorm, errors[i].norm());
+		if (i > 0)
+		{
+			maxStep = std::max(maxStep, (errors[i] - errors[i - 1]).norm());
+		}
+		if (i < epochs2.size())
+		{
+			EXPECT_LT((epochs2[i].correlated - epochs[i].correlated * 2.0).norm(), 1e-8);
+		}
+		if (i < epochsIdeal.size())
+		{
+			EXPECT_TRUE(epochsIdeal[i].error == mrpt::math::TPoint3D(0, 0, 0));
+		}
+	}
+	EXPECT_GT(maxNorm, 0.05);
+	EXPECT_LT(maxStep, 0.5);
+	{
+		// Zero errors, written as such:
+		std::ifstream f(gtPath(outIdeal, "gps1.gnss.txt"));
+		const std::string text(
+			(std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+		EXPECT_TRUE(text.find("-0") == std::string::npos);
+	}
+
+	const auto gt = loadGroundTruth(out);
+	const auto& ce = gt["sensors"]["gps1"]["intrinsics"]["correlated_error"];
+	EXPECT_NEAR(ce["horizontal_std"].as<double>(), 0.5, 0);
+	EXPECT_NEAR(ce["vertical_std"].as<double>(), 1.0, 0);
+	EXPECT_NEAR(ce["time_constant_s"].as<double>(), 20.0, 0);
+
+	for (const auto& f : {out, outB, out2, outIdeal})
+	{
+		removeOutputs(f);
+	}
+	std::remove(world.c_str());
+}
+
+/** The open fraction of the sky above `maskDeg` next to an infinite vertical
+ * wall at a horizontal distance `d`, rising `h` above the antenna. */
+double wallOpenSkyFraction(double d, double h, double maskDeg)
+{
+	const double zMin = std::sin(mrpt::DEG2RAD(maskDeg));
+	const int n = 100000;
+	double hidden = 0;
+	for (int i = 0; i < n; i++)
+	{
+		const double phi = -M_PI / 2 + M_PI * (i + 0.5) / n;
+		const double x = h * std::cos(phi) / d;
+		hidden += std::max(0.0, x / std::sqrt(1 + x * x) - zMin) * M_PI / n;
+	}
+	return 1.0 - hidden / (2 * M_PI * (1 - zMin));
+}
+
+void test_gnss_sky_visibility()
+{
+	// A static antenna at (0, 0, 1.5):
+	const std::string traj = tempPath("gnsssky.tum");
+	{
+		std::ofstream f(traj);
+		f << std::fixed << std::setprecision(6) << kTrajT0 << " 0 0 0 0 0 0 1\n"
+		  << kTrajT0 + 2.0 << " 0 0 0 0 0 0 1\n";
+	}
+	// Exact readings with a clear sky; an event raises the vertical noise:
+	const std::string gnssTags = R"(
+      <horizontal_std_noise>0</horizontal_std_noise> <vertical_std_noise>0</vertical_std_noise>
+      <fix_type>rtk_fixed</fix_type>
+      <sky_visibility elevation_mask_deg="15" rays="400">
+        <level min_fraction="0.95" />
+        <level min_fraction="0.5" fix_type="rtk_float" horizontal_std_noise="0.3" vertical_std_noise="0.5" />
+        <level min_fraction="0.1" fix_type="single" horizontal_std_noise="2" vertical_std_noise="4" />
+      </sky_visibility>
+      <event start="0.45" end="0.65" fix_type="dgps" vertical_std_noise="0.7" />)";
+
+	struct Case
+	{
+		std::string name;
+		std::string elements;
+		double fraction;  //!< expected
+		double tol;
+		std::string quality;
+	};
+	const std::vector<Case> cases = {
+		{"open", "", 1.0, 0, "rtk_fixed"},
+		{"roof",
+		 R"(<element class="horizontal_plane"> <x_min>-50</x_min> <y_min>-50</y_min> <x_max>50</x_max> <y_max>50</y_max> <z>4</z> </element>)",
+		 0.0, 0, "outage"},
+		{"wall",
+		 R"(<block name="wall"> <geometry type="box" lx="0.3" ly="4000" lz="11.5" /> <init_pose>3 -2000 0</init_pose> </block>)",
+		 wallOpenSkyFraction(3.0, 10.0, 15.0), 0.01, "rtk_float"},
+	};
+	for (const auto& c : cases)
+	{
+		const std::string world = writeGnssWorld("gnsssky_" + c.name, gnssTags, c.elements);
+		const std::string out = tempPath("gnsssky_" + c.name + ".rawlog");
+		EXPECT_TRUE(runDatasetGen(world, traj, out, "--duration 1 --seed 3") == 0);
+
+		int nReadings = 0;
+		for (const auto& obs : loadObservations(out))
+		{
+			auto gps = std::dynamic_pointer_cast<mrpt::obs::CObservationGPS>(obs);
+			if (!gps)
+			{
+				continue;
+			}
+			nReadings++;
+			const double tRel = mrpt::Clock::toDouble(gps->timestamp) - kTrajT0;
+			const bool inEvent = tRel > 0.45 && tRel < 0.65;
+			if (c.name == "wall")
+			{
+				// The level, with the fields the event sets:
+				EXPECT_NEAR((*gps->covariance_enu)(0, 0), 0.09, 1e-12);
+				EXPECT_NEAR((*gps->covariance_enu)(2, 2), inEvent ? 0.49 : 0.25, 1e-12);
+			}
+			auto expectedFix = mrpt::obs::GnssFixType::RTK_FLOAT;
+			if (inEvent)
+			{
+				expectedFix = mrpt::obs::GnssFixType::DGPS;
+			}
+			else if (c.name == "open")
+			{
+				expectedFix = mrpt::obs::GnssFixType::RTK_FIXED;
+			}
+			EXPECT_TRUE(gps->fix_type == expectedFix);
+		}
+		EXPECT_TRUE(nReadings == (c.name == "roof" ? 0 : 11));
+
+		const auto epochs = loadGnssEpochs(gtPath(out, "gps1.gnss.txt"));
+		EXPECT_TRUE(epochs.size() == 11);
+		for (const auto& e : epochs)
+		{
+			const double tRel = e.t - kTrajT0;
+			const bool inEvent = tRel > 0.45 && tRel < 0.65;
+			EXPECT_NEAR(e.skyFraction, c.fraction, c.tol);
+			EXPECT_TRUE(e.quality == (inEvent && c.name != "roof" ? "dgps" : c.quality));
+		}
+		if (c.name == "wall" && !epochs.empty())
+		{
+			std::printf(
+				"Sky fraction next to the wall: %.4f (analytic: %.4f)\n", epochs[0].skyFraction,
+				c.fraction);
+		}
+
+		const auto gt = loadGroundTruth(out);
+		const auto& sky = gt["sensors"]["gps1"]["intrinsics"]["sky_visibility"];
+		EXPECT_TRUE(sky["enabled"].as<bool>());
+		EXPECT_NEAR(sky["elevation_mask_deg"].as<double>(), 15, 0);
+		EXPECT_TRUE(sky["rays"].as<int>() == 400);
+		EXPECT_TRUE(sky["levels"].size() == 3);
+		EXPECT_TRUE(sky["levels"](0)["quality"].as<std::string>() == "rtk_fixed");
+		EXPECT_NEAR(sky["levels"](1)["vertical_std"].as<double>(), 0.5, 0);
+		EXPECT_NEAR(sky["levels"](2)["min_fraction"].as<double>(), 0.1, 0);
+		// The events with what they set only, instead of the episodes:
+		const auto& intr = gt["sensors"]["gps1"]["intrinsics"];
+		EXPECT_TRUE(!intr.has("episodes"));
+		EXPECT_TRUE(intr["events"].size() == 1);
+		const auto& ev = intr["events"](0);
+		EXPECT_NEAR(ev["t_start"].as<double>(), kTrajT0 + 0.45, 1e-6);
+		EXPECT_TRUE(ev["quality"].as<std::string>() == "dgps");
+		EXPECT_NEAR(ev["vertical_std"].as<double>(), 0.7, 0);
+		EXPECT_TRUE(!ev.has("horizontal_std") && !ev.has("injected_error_m"));
+
+		removeOutputs(out);
+		std::remove(world.c_str());
+	}
+	std::remove(traj.c_str());
+}
 }  // namespace
 
 // ---------------------------------------------------------------
@@ -1004,6 +2056,9 @@ int main()
 	test_determinism_same_seed();
 	test_noiseless_differs_from_noisy();
 	test_realistic_error_model();
+	test_beam_model();
+	test_beam_model_oblique_ground();
+	test_beam_model_mixed_labels();
 	test_semantic_labels();
 	test_moving_block_rigid_with_vehicle();
 	test_moving_block_shutter_timing();
@@ -1011,6 +2066,12 @@ int main()
 	test_moving_block_errors();
 	test_2d_trajectory_terrain_following();
 	test_imu_lever_arm();
+	test_ground_truth_beam_errors();
+	test_ground_truth_imu_errors();
+	test_clock_offsets();
+	test_gnss_generator();
+	test_gnss_correlated_error();
+	test_gnss_sky_visibility();
 
 	if (g_failures == 0)
 	{
