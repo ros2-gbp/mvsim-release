@@ -88,8 +88,10 @@ Common Vehicle Parameters
        yaw_multiplier="1.03"
    />
 
-Adds realistic noise to odometry by multiplying actual pose increments. Values are typically
-drawn from ``$f{1.0 + 0.02*randn()}`` to simulate sensor imperfections.
+Adds systematic odometry errors by multiplying the actual pose increments (1.0 means perfect
+odometry). Without this tag, each factor is drawn at random from a normal distribution with
+mean 1.0 and standard deviation 0.02. Expressions like ``$f{1.0 + 0.02*randn()}`` are also
+accepted.
 
 **Visual Models:**
 
@@ -830,7 +832,7 @@ loads (dynamic load transfer). It is disabled by default. See
 
    <div style="width: 100%; overflow: hidden;">
      <video controls autoplay loop muted style="width: 100%;">
-       <source src="https://mrpt.github.io/videos/mvsim_demo_suspension.mp4" type="video/mp4">
+       <source src="https://mrpt.github.io/videos/mvsim_demo_suspension_v3.mp4" type="video/mp4">
      </video>
    </div>
 
