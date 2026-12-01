@@ -8,6 +8,12 @@ World elements define the static and dynamic components of the simulation enviro
 These elements provide visual references, terrain data, collision geometry, and logical regions
 for robot simulation scenarios.
 
+.. note::
+   Texture and normal map images are read once per file (and again if the file changes), and
+   their pixel data is shared by all the world elements and blocks using them, so MRPT uploads
+   each file to the GPU once per OpenGL context and texture options, instead of once per element
+   (details in :ref:`block textures <world_blocks_textures>`).
+
 
 .. contents::
    :depth: 1
@@ -91,10 +97,14 @@ ground floor or ceiling. Supports textures, collision detection, and shadow rend
 * **<x_min>, <x_max>** - Minimum and maximum X coordinates (world units)
 * **<y_min>, <y_max>** - Minimum and maximum Y coordinates (world units)
 * **<z>** - Height of the plane (world units)
-* **<cull_face>** - Face culling mode: NONE, FRONT, or BACK
+* **<cull_face>** - Face culling mode: NONE, FRONT, or BACK. The front face is the top one: BACK
+  hides the plane seen from below (e.g. a floor), FRONT seen from above (e.g. a ceiling).
 * **<texture>** - Optional texture image path (local or remote URL)
 * **<normal_map>** - Optional normal map for the texture (OpenGL convention: green points to the image top)
-* **<texture_size_x>, <texture_size_y>** - Texture tiling size in world units
+* **<texture_size_x>, <texture_size_y>** - Meters per texture repeat along X and Y. Seen from above,
+  the image is upright and not mirrored: its width along +X and its top towards +Y, repeated from
+  ``(x_min, y_min)`` (the bottom-left corner of a repeat). Seen from below, the plane shows the
+  mirrored image.
 * **<geo_corner_sw>, <geo_corner_ne>** - Optional ``latitude longitude`` (degrees) of the
   south-west and north-east corners of a **north-up** texture image, such as an orthophoto. They
   replace ``x_min``... ``y_max``, the texture sizes and the plane horizontal position and
@@ -126,7 +136,7 @@ for perimeter walls, barriers, and indoor partitions.
 .. code-block:: xml
 
    <element class="vertical_plane">
-       <cull_face>FRONT</cull_face>
+       <cull_face>BACK</cull_face>
        <x0>-15</x0>
        <y0>13</y0>
        <x1>-15</x1>
@@ -144,10 +154,29 @@ for perimeter walls, barriers, and indoor partitions.
 * **<x1>, <y1>** - Ending point coordinates
 * **<z>** - Base height of the wall
 * **<height>** - Wall height above the base
-* **<cull_face>** - Face culling mode: NONE, FRONT, or BACK
+* **<thickness>** - Wall thickness (default: 0.02, at least 0.005, as the wall length). Walls
+  thicker than 5 cm also get end caps, top and bottom faces, and reveals (jambs, lintels and sills)
+  around doors and windows. Wall pieces shorter than 5 mm left by doors have no collision shape.
+* **<door>, <window>** - Optional openings, with the attributes ``position`` (of their center,
+  from 0 at ``(x0, y0)`` to 1 at ``(x1, y1)``; default: 0.5), ``width`` (default: 1.0), ``z_min``
+  and ``z_max`` (default: 0 and 2.1). ``z_min`` and ``z_max`` are heights in the same frame as
+  ``<z>``, not relative to it. Windows keep their collision shape.
+* **<cull_face>** - Face culling mode: BACK (default), NONE, or FRONT. Every face is a front face
+  seen from outside the wall, so BACK only skips hidden faces (and avoids flickering between the
+  two sides of very thin walls seen from far away), while FRONT shows each side through the other
+  one, mirrored (a warning is logged).
 * **<texture>** - Optional texture image path
 * **<normal_map>** - Optional normal map for the texture (OpenGL convention: green points to the image top)
-* **<texture_size_x>, <texture_size_y>** - Texture tiling size
+* **<texture_size_x>, <texture_size_y>** - Meters per texture repeat, horizontally and vertically.
+  Every face, seen from outside (from the side it faces), shows the image upright (its top up)
+  and not mirrored. On the two sides of the wall, the texture repeats from their bottom-left
+  corner as seen from outside, at height ``z``: at ``(x1, y1)`` on the side to the left of the
+  segment from ``(x0, y0)`` to ``(x1, y1)``, and at ``(x0, y0)`` on its right side. The other
+  faces continue those textures: heights also count from ``z`` (end caps and jambs), and lengths
+  from ``(x0, y0)`` along the wall (top, bottom, sills and lintels), while across the thickness
+  each face starts at its own edge. On horizontal faces, the image width runs from ``(x0, y0)``
+  towards ``(x1, y1)``, and its top towards the left side of the wall on upward faces (top and
+  sills), or towards its right side on downward faces (bottom and lintels).
 
 -------
 
@@ -191,6 +220,38 @@ lighter pixels represent higher elevations and darker pixels represent lower ele
 * **<corner_min_x>, <corner_min_y>** - World coordinates of the map corner
 * **<texture_extension_x>, <texture_extension_y>** - Texture size in world units (0=auto)
 * **<texture_image_rotate>** - Rotation angle for texture in degrees: 0, 90, -90 or 180 (clockwise for positive values)
+* **<detail_texture>** - Optional detail texture: a small, high resolution image tiled over the
+  terrain, which modulates the main texture (or the ``mesh_color``, if there is no main texture)
+  to give sharp ground images close to cameras. The main color is multiplied by
+  ``2 * value / 255`` for each detail pixel value (used as a linear factor), so a pixel value
+  of 128 keeps the brightness. Visual only (it changes neither the physics nor the ray tracing
+  of ``mvsim-dataset-gen``). Requires MRPT >= 3.8.0 (detail maps); with older versions it is
+  ignored with a warning (and the file is not read).
+* **<detail_texture_size_x>, <detail_texture_size_y>** - Meters per repeat of the detail texture
+  along world X and Y (default: 1; values <= 0 are a load error). The repeats start at the
+  terrain corner and do not depend on the main texture mapping (``texture_extension_x/y``,
+  also negative, and ``texture_image_rotate``). Seen from above with +X to the right and +Y
+  up, the detail image is upright and unmirrored.
+* **<detail_normal_map>** - Optional normal map for the detail texture, tiled like it (OpenGL
+  convention: green points to the image top). Giving it without ``<detail_texture>`` is a load
+  error.
+
+.. code-block:: xml
+
+   <element class="elevation_map">
+       <!-- ... -->
+       <texture_image>terrain_texture.jpg</texture_image>
+       <detail_texture>gravel.png</detail_texture>
+       <detail_texture_size_x>0.5</detail_texture_size_x>
+       <detail_texture_size_y>0.5</detail_texture_size_y>
+       <detail_normal_map>gravel_normal.png</detail_normal_map>
+   </element>
+
+The main texture (``<texture_image>``) is mapped like the pixels of ``<elevation_image>``: its
+rows run along +X (the first one at ``corner_min_x``) and its columns along +Y (the first one at
+``corner_min_y``). Seen from above, the image is therefore rotated 90 degrees counterclockwise (its
+top towards -X), but not mirrored; ``<texture_image_rotate>90</texture_image_rotate>`` shows it
+upright (its top towards +Y), but no longer aligned with the pixels of ``<elevation_image>``.
 
 .. warning::
    Do not use both **<texture_image>** and **<mesh_color>** simultaneously. Choose one method
@@ -254,6 +315,9 @@ Properties can have any of these types: ``bool``, ``string``, or ``double``.
 * **<x_min>, <x_max>** - X-axis bounds of the region
 * **<y_min>, <y_max>** - Y-axis bounds of the region
 * **<z_min>, <z_max>** - Z-axis bounds (default: [-1000, 1000])
+
+The bounds are in world coordinates, also in georeferenced worlds rotated wrt ENU (and they are
+UTM coordinates in UTM worlds, see :ref:`world-georeference`).
 
 **Well-Defined Properties:**
 

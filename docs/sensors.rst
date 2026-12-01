@@ -272,7 +272,8 @@ The user must provide the camera intrinsic and extrinsic parameters:
 		/>
 
 Optional **lens distortion** (``distortion_model=plumb_bob`` with ``k1``, ``k2``, ``p1``, ``p2``,
-``k3``, as in OpenCV and ROS ``camera_info``) and Gaussian **pixel noise** (``image_noise_std``, in
+``k3``, as in OpenCV and ROS ``camera_info``, or ``distortion_model=kannala_brandt`` for fisheye
+lenses, with ``k1``, ``k2``, ``k3``, ``k4``) and Gaussian **pixel noise** (``image_noise_std``, in
 intensity levels), both applied on the GPU while rendering. The published ``camera_info`` includes
 the distortion model and coefficients, so standard rectification gives back the pinhole image.
 They require MRPT >= 3.6.0 (loading a world that uses them fails with older versions).
@@ -305,6 +306,36 @@ Example: a camera with barrel distortion and some pixel noise:
 
    .. literalinclude:: ../definitions/camera.sensor.xml
       :language: xml
+
+Exposure, vignetting, camera response and gray images (offline datasets)
+########################################################################
+
+Only simulated by :doc:`mvsim-dataset-gen`, for ``camera`` sensors (all off
+by default). Images are then formed on the CPU in linear light: the sRGB
+renders are decoded to irradiance, averaged, vignetted, saturated at 1 and
+encoded by the camera response, and the pixel noise is added last.
+
+- ``exposure_time`` [s]: motion blur. Each image is formed from the mean
+  irradiance over ``[t - exposure_time/2, t + exposure_time/2]`` around its
+  time ``t`` (of each row band, with a rolling shutter), from at most
+  ``exposure_max_samples`` (default 8) renders: fewer when the camera barely
+  moves, all of them if any block moves (``--moving-block``). It must not
+  exceed the sensor period.
+- ``vignetting_v1``, ``vignetting_v2``, ``vignetting_v3``: the irradiance is
+  multiplied by ``1 + v1 r^2 + v2 r^4 + v3 r^6``, with ``r`` the distance to
+  the principal point (OpenCV convention) divided by half the image
+  diagonal.
+- ``response_gamma``: 0 (default) for the sRGB response of the renders;
+  otherwise an irradiance ``E`` in [0, 1] gives the intensity
+  ``255 E^(1 / response_gamma)``.
+- ``grayscale``: ``true`` for a monochrome sensor (default ``false``):
+  8-bit gray images (``mono8``) of the luminance of the irradiance,
+  ``Y = 0.2126 R + 0.7152 G + 0.0722 B`` (Rec. 709), taken before the
+  vignetting, saturation and response, with one noise draw per pixel, so
+  the noise std is ``image_noise_std`` (converting RGB images to gray would
+  average the noise of the channels). It works with the rolling shutter,
+  the exposure and fisheye lenses. The interactive simulator renders RGB
+  images instead, with a warning when it creates the camera renderer.
 
 ----
 
@@ -393,6 +424,37 @@ The four XML parameters are:
    The legacy parameter names ``angular_velocity_std_noise`` and
    ``linear_acceleration_std_noise`` are still accepted and map to the
    corresponding ``*_white_noise_std_noise`` parameters.
+
+**Deterministic errors** (all off by default): a constant (turn-on) bias,
+which is the initial value of :math:`\mathbf{b}`, and per-axis scale factors
+and axis misalignment, which multiply the true value:
+
+.. math::
+
+   \tilde{\mathbf{m}}_{k} = \mathrm{diag}(\mathbf{s})\,(\mathbf{I} + \mathbf{M})\,\mathbf{m}_{k}
+       + \mathbf{b}_{k}
+       + \mathcal{N}\!\bigl(\mathbf{0},\;\sigma_{w}^{2}\;\mathbf{I}\bigr)
+
+where :math:`\mathbf{M}` has a zero diagonal and six off-diagonal terms (small
+angles, rad), given in row-major order ``xy xz yx yz zx zy``; ``xy`` is the
+sensitivity of the x axis to the true value along y.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 55 15 30
+
+   * - Parameter
+     - Default
+     - Description
+   * - ``angular_velocity_bias``, ``linear_acceleration_bias``
+     - ``0 0 0``
+     - Constant bias (rad/s, m/s²)
+   * - ``angular_velocity_scale``, ``linear_acceleration_scale``
+     - ``1 1 1``
+     - Scale factors: one value for all axes, or three
+   * - ``angular_velocity_misalignment``, ``linear_acceleration_misalignment``
+     - ``0 0 0 0 0 0``
+     - Off-diagonal terms of :math:`\mathbf{M}` (rad)
 
 **Example** — a noisy tactical-grade IMU with bias drift:
 
@@ -596,6 +658,37 @@ ROS publishing options
   published on ``<label>_points`` will include per-point RGB color
   (``XYZRGB`` fields) instead of plain ``XYZ``.
 
+Depth errors
+##########################
+
+Besides the Gaussian ``depth_noise_sigma``, depth images can have systematic
+errors (all off by default): a depth ``d`` along the optical axis is
+measured as ``d * (scale + radial_k1 * r^2 + radial_k2 * r^4) + offset``,
+where ``r`` is the distance of the pixel to the principal point in
+normalized image coordinates (a "bowl" that grows towards the image
+borders), with the tags ``depth_error_scale`` (default 1),
+``depth_error_offset`` [m], ``depth_error_radial_k1`` and
+``depth_error_radial_k2``. Depths that become non-positive are invalid, and
+depths beyond ``depth_clip_max`` stay invalid.
+
+Rolling shutter (offline datasets)
+##################################
+
+``rolling_shutter_line_time`` (``camera``) or
+``rgb_rolling_shutter_line_time`` (``rgbd_camera``): the time between the
+exposures of consecutive image rows [s], 0 (default) for a global shutter,
+with ``rolling_shutter_bands`` render bands. Only simulated by
+:doc:`mvsim-dataset-gen`.
+
+Fisheye lenses (offline datasets)
+#################################
+
+The interactive simulator renders a ``kannala_brandt`` lens through one
+enlarged pinhole view, so its field of view is limited (about 150 deg
+across). :doc:`mvsim-dataset-gen` renders ``camera`` sensors with this model
+from the faces of a cube, so they can see 180 deg and more. There,
+``image_circle_fov_deg`` (0 by default: none) sets the field of view of the
+lens image circle: pixels beyond it are black.
 
 ----
 
@@ -633,11 +726,43 @@ attributes but ``start``/``end`` are optional):
     <event start="30" end="35" outage="true" />
     <!-- Data without a valid fix: -->
     <event start="40" end="45" fix_type="no_fix" />
+    <!-- Larger time-correlated error (see below): -->
+    <event start="45" end="50" correlated_horizontal_std="3.0" correlated_vertical_std="5.0" />
     <!-- Position jump (East, North, Up offset, in meters): -->
     <event start="50" end="60" offset="2.0 -1.0 0" />
 
+An event with only an ``offset`` keeps the fix type and the reported covariance: with
+``rtk_fixed``, it is a "false fix", reported as fixed but meters off.
+
 Outages can also be defined by world regions, with the ``gps_no_coverage`` property of
 property regions.
+
+Real GNSS errors are correlated in time (atmosphere, multipath, ephemeris), so averaging
+many readings does not remove them as it does with white noise. On top of the white noise, a
+time-correlated error can be enabled: a first-order Gauss-Markov process per ENU axis, with
+stationary standard deviations ``correlated_horizontal_std`` and ``correlated_vertical_std``
+[m] (0 by default: disabled) and time constant ``correlated_time_constant`` :math:`\tau` [s]
+(default 60). It is exact for any time :math:`\Delta t` between readings: on each axis,
+
+.. math::
+
+   e_k = \sigma \, z_k, \qquad z_{k+1} = \phi \, z_k + \sqrt{1 - \phi^2} \, w_k, \qquad
+   \phi = e^{-\Delta t / \tau}
+
+with :math:`z_0` and :math:`w_k` standard normal (it starts from its stationary distribution).
+The sensor keeps :math:`z` between readings, and :math:`\sigma` is the one in effect at each
+reading, so events that change it (``correlated_horizontal_std``, ``correlated_vertical_std``
+attributes) scale the error at once. The reported covariance is that of the white plus the
+correlated error.
+
+.. code-block:: xml
+
+    <correlated_horizontal_std>1.0</correlated_horizontal_std>
+    <correlated_vertical_std>2.0</correlated_vertical_std>
+    <correlated_time_constant>60</correlated_time_constant>
+
+A ``<sky_visibility>`` tag (quality from the visible fraction of the sky, by ray casting) is
+only used by :doc:`mvsim-dataset-gen`; the interactive simulator ignores it.
 
 .. dropdown:: All parameters available in gnss.sensor.xml
 
