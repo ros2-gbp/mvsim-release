@@ -71,8 +71,38 @@ mvsim_add_test(
 	)
 
 mvsim_add_test(
+	TARGET test_gnss_correlated_error
+	SOURCES test_gnss_correlated_error.cpp
+	LINK_LIBRARIES mvsim::simulator
+	)
+
+mvsim_add_test(
 	TARGET test_georef_texture
 	SOURCES test_georef_texture.cpp
+	LINK_LIBRARIES mvsim::simulator
+	)
+
+mvsim_add_test(
+	TARGET test_block_textures
+	SOURCES test_block_textures.cpp
+	LINK_LIBRARIES mvsim::simulator
+	)
+
+mvsim_add_test(
+	TARGET test_block_texture_render
+	SOURCES test_block_texture_render.cpp
+	LINK_LIBRARIES mvsim::simulator
+	)
+
+mvsim_add_test(
+	TARGET test_terrain_detail_texture
+	SOURCES test_terrain_detail_texture.cpp
+	LINK_LIBRARIES mvsim::simulator
+	)
+
+mvsim_add_test(
+	TARGET test_terrain_detail_render
+	SOURCES test_terrain_detail_render.cpp
 	LINK_LIBRARIES mvsim::simulator
 	)
 
@@ -185,6 +215,12 @@ mvsim_add_test(
 	)
 
 mvsim_add_test(
+	TARGET test_elevation_dem
+	SOURCES test_elevation_dem.cpp
+	LINK_LIBRARIES mvsim::simulator
+	)
+
+mvsim_add_test(
 	TARGET test_world_include
 	SOURCES test_world_include.cpp
 	LINK_LIBRARIES mvsim::simulator
@@ -193,6 +229,24 @@ mvsim_add_test(
 mvsim_add_test(
 	TARGET test_random_seed
 	SOURCES test_random_seed.cpp
+	LINK_LIBRARIES mvsim::simulator
+	)
+
+mvsim_add_test(
+	TARGET test_xml_param_types
+	SOURCES test_xml_param_types.cpp
+	LINK_LIBRARIES mvsim::simulator
+	)
+
+mvsim_add_test(
+	TARGET test_plane_textures
+	SOURCES test_plane_textures.cpp
+	LINK_LIBRARIES mvsim::simulator
+	)
+
+mvsim_add_test(
+	TARGET test_plane_texture_render
+	SOURCES test_plane_texture_render.cpp
 	LINK_LIBRARIES mvsim::simulator
 	)
 
@@ -239,6 +293,12 @@ mvsim_add_test(
 	)
 
 mvsim_add_test(
+	TARGET test_sky_visibility
+	SOURCES test_sky_visibility.cpp
+	LINK_LIBRARIES mvsim::raytracer
+	)
+
+mvsim_add_test(
 	TARGET test_dataset_gen_e2e
 	SOURCES test_dataset_gen_e2e.cpp
 	LINK_LIBRARIES mvsim::simulator
@@ -248,6 +308,25 @@ target_compile_definitions(test_dataset_gen_e2e PRIVATE
 	MVSIM_TUTORIAL_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../mvsim_tutorial"
 	)
 add_dependencies(test_dataset_gen_e2e mvsim-dataset-gen)
+
+mvsim_add_test(
+	TARGET test_dataset_gen_cameras
+	SOURCES test_dataset_gen_cameras.cpp
+	LINK_LIBRARIES mvsim::simulator
+	)
+target_compile_definitions(test_dataset_gen_cameras PRIVATE
+	MVSIM_DATASET_GEN_EXE_PATH="$<TARGET_FILE:mvsim-dataset-gen>"
+	)
+add_dependencies(test_dataset_gen_cameras mvsim-dataset-gen)
+
+mvsim_add_test(
+	TARGET test_dataset_gen_block_geometry
+	SOURCES test_dataset_gen_block_geometry.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../mvsim-dataset-gen/SceneBuilder.cpp
+	LINK_LIBRARIES mvsim::simulator mvsim::raytracer
+	)
+target_include_directories(test_dataset_gen_block_geometry PRIVATE
+	${CMAKE_CURRENT_SOURCE_DIR}/../mvsim-dataset-gen
+	)
 
 mvsim_add_test(
 	TARGET test_xml_if_in_instances
