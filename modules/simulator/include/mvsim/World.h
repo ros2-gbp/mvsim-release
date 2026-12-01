@@ -54,6 +54,7 @@
 
 #include <any>
 #include <atomic>
+#include <filesystem>
 #include <functional>
 #include <future>
 #include <list>
@@ -626,6 +627,26 @@ class World : public mrpt::system::COutputLogger
 	 */
 	std::string xmlPathToActualPath(const std::string& modelURI) const;
 
+	/** Returns the image (e.g. a texture) in a file given as in XML files
+	 * (resolved with xmlPathToActualPath()). Each file is read once, and read
+	 * again only if its modification time or size change. The returned images
+	 * share their pixel data with each other (so MRPT can upload a single GPU
+	 * texture for all their users): never modify them in place, make a deep
+	 * copy first. Images stay cached until another world is loaded. Thread
+	 * safe. Throws if the file cannot be read.
+	 */
+	mrpt::img::CImage getTextureImage(const std::string& xmlPath) const;
+
+	/** As getTextureImage(), with `transform` applied to the image. The
+	 * results are cached by file and `transformName` (and computed again
+	 * when the file is read again), so they share their pixel data too.
+	 * `transform` runs with the cache locked: it must not call
+	 * getTextureImage().
+	 */
+	mrpt::img::CImage getTextureImage(
+		const std::string& xmlPath, const std::string& transformName,
+		const std::function<mrpt::img::CImage(const mrpt::img::CImage&)>& transform) const;
+
 	/** @} */
 
 	/** \name Visitors API
@@ -735,6 +756,12 @@ class World : public mrpt::system::COutputLogger
 
 	/** Number of shadow map cascades used while rendering camera sensors. */
 	int sensor_shadow_cascades() const { return lightOptions_.sensor_shadow_cascades; }
+
+	/** Sets the lights of the world XML <lights> options (direction, colors,
+	 * shadows and the point and spot lights) in a viewport, as in the scene
+	 * camera sensors see. For renderers of their own scene (e.g. offline
+	 * dataset generation). */
+	void applyLightOptionsTo(mrpt::viz::Viewport& v) const;
 
 	const std::map<std::string, std::string>& user_defined_variables() const
 	{
@@ -1055,6 +1082,9 @@ class World : public mrpt::system::COutputLogger
 		GeoreferenceOptions() = default;
 
 		void parse_from(const rapidxml::xml_node<char>& node, COutputLogger& logger);
+
+		/// Whether the world has a <georeference> tag (any origin, even 0, 0).
+		bool is_set = false;
 
 		/// Latitude/longitude/height of the world (0,0,0) frame.
 		mrpt::topography::TGeodeticCoords georefCoord;
@@ -1529,6 +1559,20 @@ class World : public mrpt::system::COutputLogger
 	// ======== end of XML parser tags ========
 
 	mutable RemoteResourcesManager remoteResources_;
+
+	struct TextureCacheEntry
+	{
+		mrpt::img::CImage image;
+		std::filesystem::file_time_type modified;
+		std::uintmax_t size = 0;
+	};
+	/** Images loaded by getTextureImage(), by their canonical file path */
+	mutable std::map<std::string, TextureCacheEntry> textureCache_;
+	/** Transformed images, by canonical file path and transformation name:
+	 * (source image, result) */
+	mutable std::map<std::string, std::pair<mrpt::img::CImage, mrpt::img::CImage>>
+		transformedTextureCache_;
+	mutable std::mutex textureCacheMtx_;
 
 	void internalOnObservation(const Simulable& veh, const mrpt::obs::CObservation::Ptr& obs);
 
