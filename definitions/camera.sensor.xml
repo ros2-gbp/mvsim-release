@@ -15,11 +15,32 @@
     <fy>${fy|400}</fy>
     <clip_min>${clip_min|1e-2}</clip_min>
     <clip_max>${clip_max|1e+4}</clip_max>
-    <!-- Optional lens distortion ("none" or "plumb_bob", as OpenCV/ROS camera_info). Requires MRPT >= 3.6.0 -->
+    <!-- Optional lens distortion ("none", "plumb_bob": k1 k2 p1 p2 k3, as OpenCV/ROS camera_info; or
+         "kannala_brandt": fisheye, k1 k2 k3 k4). Requires MRPT >= 3.6.0 -->
     <distortion_model>${distortion_model|none}</distortion_model>
-    <k1>${k1|0}</k1> <k2>${k2|0}</k2> <p1>${p1|0}</p1> <p2>${p2|0}</p2> <k3>${k3|0}</k3>
+    <k1>${k1|0}</k1> <k2>${k2|0}</k2> <p1>${p1|0}</p1> <p2>${p2|0}</p2> <k3>${k3|0}</k3> <k4>${k4|0}</k4>
     <!-- Optional Gaussian noise added to each pixel channel [intensity levels, 0-255]. Requires MRPT >= 3.6.0 -->
     <image_noise_std>${image_noise_std|0}</image_noise_std>
+    <!-- Optional rolling shutter, mvsim-dataset-gen only: time between rows [s] (0: global
+         shutter), rendered as this many bands. -->
+    <rolling_shutter_line_time>${rolling_shutter_line_time|0}</rolling_shutter_line_time>
+    <rolling_shutter_bands>${rolling_shutter_bands|8}</rolling_shutter_bands>
+    <!-- Optional image circle of a kannala_brandt (fisheye) lens, mvsim-dataset-gen only: its
+         full field of view [deg], black beyond it (0: none). -->
+    <image_circle_fov_deg>${image_circle_fov_deg|0}</image_circle_fov_deg>
+    <!-- Optional, mvsim-dataset-gen only: exposure time [s] (motion blur, mean irradiance of up to
+         exposure_max_samples renders), vignetting of the irradiance (gain 1 + v1 r^2 + v2 r^4 + v3 r^6,
+         r: distance to the principal point over half the image diagonal) and camera response
+         (0: sRGB, else I = 255 E^(1/gamma) of the irradiance E in [0,1]). -->
+    <exposure_time>${exposure_time|0}</exposure_time>
+    <exposure_max_samples>${exposure_max_samples|8}</exposure_max_samples>
+    <vignetting_v1>${vignetting_v1|0}</vignetting_v1>
+    <vignetting_v2>${vignetting_v2|0}</vignetting_v2>
+    <vignetting_v3>${vignetting_v3|0}</vignetting_v3>
+    <response_gamma>${response_gamma|0}</response_gamma>
+    <!-- Optional, mvsim-dataset-gen only: monochrome sensor, 8-bit gray images of the luminance of
+         the irradiance, with one noise draw per pixel. -->
+    <grayscale>${grayscale|false}</grayscale>
 
     <!-- Whether the GUI preview subwindow for this sensor starts opened (true, default) or minimized (false) -->
     <preview_win_visible>${preview_win_visible|true}</preview_win_visible>

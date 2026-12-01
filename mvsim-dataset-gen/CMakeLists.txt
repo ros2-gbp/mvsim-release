@@ -14,6 +14,10 @@ add_executable(${PROJECT_NAME}
 	ImuSimulator.cpp
 	OdometrySimulator.h
 	OdometrySimulator.cpp
+	GroundTruthYaml.h
+	GroundTruthYaml.cpp
+	CameraSimulator.h
+	CameraSimulator.cpp
 )
 target_link_libraries(
 	${PROJECT_NAME}
