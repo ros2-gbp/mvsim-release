@@ -19,6 +19,7 @@
 #include <mrpt/typemeta/TEnumType.h>
 #include <mrpt/viz/CSetOfLines.h>
 #include <mrpt/viz/CSetOfObjects.h>
+#include <mrpt/viz/CSetOfTexturedTriangles.h>
 #include <mvsim/ClassFactory.h>
 #include <mvsim/Sensors/SensorBase.h>
 #include <mvsim/Simulable.h>
@@ -103,13 +104,16 @@ class Block : public CVisualObject, public Simulable
 
 	/** Type of the `<geometry>` tag, if any (GeometryType::Invalid
 	 * otherwise). \sa geometryRadius(), geometryLength(), geometryLx(),
-	 * geometryLy(), geometryLz() */
+	 * geometryLy(), geometryLz(), geometryVertexCount() */
 	GeometryType geometryType() const { return geomParams_.type; }
 	float geometryRadius() const { return geomParams_.radius; }
 	float geometryLength() const { return geomParams_.length; }
 	float geometryLx() const { return geomParams_.lx; }
 	float geometryLy() const { return geomParams_.ly; }
 	float geometryLz() const { return geomParams_.lz; }
+	/** Number of sides of the polygons of curved geometries (cylinder, sphere,
+	 * semi_cylinder_bump) */
+	int geometryVertexCount() const { return geomParams_.vertex_count; }
 	/** Get the block index in the World */
 	size_t getBlockIndex() const { return blockIndex_; }
 
@@ -206,6 +210,22 @@ class Block : public CVisualObject, public Simulable
 	mrpt::img::TColor block_color_{0x00, 0x00, 0xff};
 	mrpt::math::TPoint2D block_com_{.0, .0};  //!< In local coordinates
 
+	/** Optional texture image file. Visual only: neither the physics nor the
+	 * ray tracer of mvsim-dataset-gen use it. */
+	std::string textureFileName_;
+	double textureSizeX_ = 1.0;	 //!< Meters per texture repeat along U
+	double textureSizeY_ = 1.0;	 //!< Meters per texture repeat along V
+
+	/** Optional textures of the top and bottom faces of boxes, cylinders and
+	 * prisms, instead of `textureFileName_` (which they require); cleared at
+	 * load time for other geometries. Sizes of 0: those of the main texture. */
+	std::string textureTopFileName_;
+	double textureTopSizeX_ = 0;
+	double textureTopSizeY_ = 0;
+	std::string textureBottomFileName_;
+	double textureBottomSizeX_ = 0;
+	double textureBottomSizeY_ = 0;
+
 	double lateral_friction_ = 0.5;	 //!< Default: 0.5
 	double groundFriction_ = 0.5;  //!< Default: 0.5
 	double restitution_ = 0.01;	 //!< Default: 0.01
@@ -239,7 +259,16 @@ class Block : public CVisualObject, public Simulable
 		{"static", {"%bool", &isStatic_}},
 		{"visual_scale", {"%scale3d", &visual_scale_}},
 		{"linear_damping", {"%f", &linear_damping_}},
-		{"angular_damping", {"%f", &angular_damping_}}
+		{"angular_damping", {"%f", &angular_damping_}},
+		{"texture", {"%s", &textureFileName_}},
+		{"texture_size_x", {"%lf", &textureSizeX_}},
+		{"texture_size_y", {"%lf", &textureSizeY_}},
+		{"texture_top", {"%s", &textureTopFileName_}},
+		{"texture_top_size_x", {"%lf", &textureTopSizeX_}},
+		{"texture_top_size_y", {"%lf", &textureTopSizeY_}},
+		{"texture_bottom", {"%s", &textureBottomFileName_}},
+		{"texture_bottom_size_x", {"%lf", &textureBottomSizeX_}},
+		{"texture_bottom_size_y", {"%lf", &textureBottomSizeY_}}
 		//
 	};
 
@@ -252,6 +281,23 @@ class Block : public CVisualObject, public Simulable
 	void internal_internalGuiUpdate_forces(mrpt::viz::Scene& scene);
 
 	void internal_parseGeometry(const rapidxml::xml_node<char>& xml_geom_node);
+
+	/** Adds the visual model of a <geometry> tag. With a texture, it is
+	 * replaced by its textured version when first rendered, but the
+	 * collision shape still comes from the untextured one, so textures never
+	 * change the physics. */
+	void addGeometryVisual(
+		const mrpt::viz::CVisualObject::Ptr& glModel, const mrpt::poses::CPose3D& modelPose = {});
+
+	/** The textured triangles of this block geometry (or prism, if it has
+	 * no <geometry>): one object per texture image, or none if it has no
+	 * texture. */
+	std::vector<mrpt::viz::CVisualObject::Ptr> createTexturedVisual() const;
+
+	/** With a texture: the group with the untextured <geometry> model, until
+	 * it is replaced by the textured one (only if it is ever rendered, so the
+	 * texture file is not read otherwise). */
+	mrpt::viz::CSetOfObjects::Ptr glGeometryGroup_;
 
 	/// Params for the <geometry> XML tag:
 	struct GeometryParams
