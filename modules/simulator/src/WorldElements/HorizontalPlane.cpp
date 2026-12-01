@@ -108,22 +108,21 @@ void HorizontalPlane::internalGuiUpdate(
 	// 1st call? (with texture)
 	if (!gl_plane_text_ && !textureFileName_.empty() && viz && physical)
 	{
-		const std::string localFileName = world_->xmlPathToActualPath(textureFileName_);
-		ASSERT_FILE_EXISTS_(localFileName);
+		const mrpt::img::CImage texture = world_->getTextureImage(textureFileName_);
 
-		mrpt::img::CImage texture;
-		bool textureReadOk = texture.loadFromFile(localFileName);
-		ASSERT_(textureReadOk);
-
-		// Compute (U,V) texture coordinates:
-		float u_min = 0;
+		// Compute (U,V) texture coordinates. Seen from above, the image is
+		// upright (its top towards +Y) and not mirrored, starting at
+		// (x_min,y_min). The first image row is at v=0, so v decreases
+		// towards +Y:
+		const float u_min = 0;
+		const float u_max = (x_max_ - x_min_) / textureSizeX_;
 		float v_min = 0;
-		float u_max = (x_max_ - x_min_) / textureSizeX_;
-		float v_max = (y_max_ - y_min_) / textureSizeY_;
+		float v_max = -(y_max_ - y_min_) / textureSizeY_;
 		if (georeferencedTexture_)
 		{
-			// The first image row is the northern (y_max) edge:
-			std::swap(v_min, v_max);
+			// The image covers the plane once: the same, shifted to [0,1]:
+			v_min = -v_max;
+			v_max = 0;
 		}
 
 		gl_plane_text_ = mrpt::viz::CSetOfTexturedTriangles::Create();
@@ -170,9 +169,7 @@ void HorizontalPlane::internalGuiUpdate(
 
 		if (!normalMapFileName_.empty())
 		{
-			const std::string localNormalFile = world_->xmlPathToActualPath(normalMapFileName_);
-			ASSERT_FILE_EXISTS_(localNormalFile);
-			gl_plane_text_->assignNormalMap(mrpt::img::CImage::LoadFromFile(localNormalFile));
+			gl_plane_text_->assignNormalMap(world_->getTextureImage(normalMapFileName_));
 		}
 
 		gl_plane_text_->cullFaces(
