@@ -23,19 +23,65 @@
 namespace mvsim
 {
 /** Lens distortion and pixel noise options of an RGB camera image, read from
- * the XML tags `distortion_model`, `k1`, `k2`, `p1`, `p2`, `k3` and
- * `image_noise_std`, optionally with a prefix (e.g. `rgb_k1`).
+ * the XML tags `distortion_model`, `k1`, `k2`, `p1`, `p2`, `k3`, `k4` and
+ * `image_noise_std`, optionally with a prefix (e.g. `rgb_k1`). Also the
+ * rolling shutter (`rolling_shutter_line_time`, `rolling_shutter_bands`),
+ * the image circle of fisheye lenses (`image_circle_fov_deg`), the exposure
+ * time (`exposure_time`, `exposure_max_samples`), vignetting (`vignetting_v1`,
+ * `vignetting_v2`, `vignetting_v3`), the camera response (`response_gamma`)
+ * and grayscale images (`grayscale`), only simulated by mvsim-dataset-gen.
  * \ingroup sensors_module
  */
 struct CameraDistortionOptions
 {
-	std::string distortionModel = "none";  //!< "none" or "plumb_bob"
+	/** "none", "plumb_bob" (k1 k2 p1 p2 k3) or "kannala_brandt" (fisheye,
+	 * k1 k2 k3 k4; also accepted as "equidistant") */
+	std::string distortionModel = "none";
 	double k1 = 0;
 	double k2 = 0;
 	double p1 = 0;
 	double p2 = 0;
 	double k3 = 0;
+	double k4 = 0;	//!< Only for kannala_brandt
 	double imageNoiseStd = 0;  //!< Gaussian pixel noise [intensity levels, 0-255]
+
+	/** Fisheye (kannala_brandt) lenses: full field of view of the image
+	 * circle [deg]. Pixels whose rays are more than half of it away from the
+	 * optical axis are black. 0: no image circle. Used by mvsim-dataset-gen
+	 * only. */
+	double imageCircleFovDeg = 0;
+
+	/** Rolling shutter: time between the exposures of consecutive image rows
+	 * [s] (0: global shutter). Used by mvsim-dataset-gen only. */
+	double rollingShutterLineTime = 0;
+	/** Rolling shutter: number of image bands rendered, each from the camera
+	 * pose at its middle row's time. */
+	int rollingShutterBands = 8;
+
+	/** Exposure time [s]: each image is formed from the mean irradiance of
+	 * renders over [t - exposure_time/2, t + exposure_time/2] around its time
+	 * t (motion blur). 0: instantaneous. Used by mvsim-dataset-gen only. */
+	double exposureTime = 0;
+	/** Most renders averaged per exposure: fewer when the camera barely moves,
+	 * all of them if any block moves. */
+	int exposureMaxSamples = 8;
+
+	/** Vignetting of the irradiance: gain 1 + v1 r^2 + v2 r^4 + v3 r^6, with r
+	 * the distance to the principal point divided by half the image
+	 * diagonal. Used by mvsim-dataset-gen only. */
+	double vignettingV1 = 0;
+	double vignettingV2 = 0;
+	double vignettingV3 = 0;
+
+	/** Camera response, from irradiance E in [0, 1] to intensity: 0 for
+	 * sRGB (as rendered), else 255 E^(1 / gamma). Used by mvsim-dataset-gen
+	 * only. */
+	double responseGamma = 0;
+
+	/** Monochrome sensor: 8-bit gray images, formed from the luminance of the
+	 * irradiance, with one noise draw per pixel. Used by mvsim-dataset-gen
+	 * only (the interactive simulator renders RGB images and warns). */
+	bool grayscale = false;
 
 	/** Adds the XML parameters, with tag names starting with `prefix` */
 	void declareParams(TParameterDefinitions& params, const std::string& prefix = "");
@@ -70,6 +116,17 @@ class CameraSensor : public SensorBase
 
 	void freeOpenGLResources() override;
 	bool rendersWithOpenGL() const override { return true; }
+
+	/** \name Read-only access to the XML-configured parameters, for exact
+	 * (non-simulation) consumers such as the offline dataset generator.
+	 * @{ */
+	/** Camera intrinsics (`cameraParams`, with the lens distortion) and pose
+	 * on the vehicle (`cameraPose`, of the optical frame: +Z forward). */
+	const mrpt::obs::CObservationImage& sensorParams() const { return sensor_params_; }
+	float clipMin() const { return rgbClipMin_; }
+	float clipMax() const { return rgbClipMax_; }
+	const CameraDistortionOptions& imageOptions() const { return distortion_; }
+	/** @} */
 
    protected:
 	virtual void internalGuiUpdate(
