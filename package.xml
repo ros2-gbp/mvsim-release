@@ -5,7 +5,7 @@
   <description>A lightweight multivehicle simulation framework.</description>
 
   <!-- All version numbers in CMake scripts are taken from this line: -->
-  <version>2.3.0</version>
+  <version>2.3.1</version>
 
   <maintainer email="jlblanco@ual.es">Jose-Luis Blanco-Claraco</maintainer>
   <license>BSD</license>
@@ -28,7 +28,7 @@
   <depend>mrpt_imgui</depend>
   <depend>mrpt_imgui_vendor</depend>
   <depend>mrpt_libros_bridge</depend>
-  <depend>mrpt_maps</depend>
+  <depend version_gte="3.6.0">mrpt_maps</depend> <!-- camera lens distortion and noise in the MRPT renderer -->
   <depend>mrpt_topography</depend>
   <depend>mrpt_tfest</depend>
   <depend>nav_msgs</depend>
