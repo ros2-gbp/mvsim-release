@@ -99,6 +99,10 @@ ground floor or ceiling. Supports textures, collision detection, and shadow rend
 * **<z>** - Height of the plane (world units)
 * **<cull_face>** - Face culling mode: NONE, FRONT, or BACK. The front face is the top one: BACK
   hides the plane seen from below (e.g. a floor), FRONT seen from above (e.g. a ceiling).
+* **<grid_cell_size>** - The plane is drawn as a grid of cells of at most this size, in meters
+  (default: 10; 0 draws it as a single quad; at most 256 cells per axis, larger for huge planes).
+  Very large triangles get wrong shadows with some OpenGL implementations (e.g. Mesa's software
+  renderer, llvmpipe); the texture is continuous across cells.
 * **<texture>** - Optional texture image path (local or remote URL)
 * **<normal_map>** - Optional normal map for the texture (OpenGL convention: green points to the image top)
 * **<texture_size_x>, <texture_size_y>** - Meters per texture repeat along X and Y. Seen from above,
@@ -159,8 +163,10 @@ for perimeter walls, barriers, and indoor partitions.
   around doors and windows. Wall pieces shorter than 5 mm left by doors have no collision shape.
 * **<door>, <window>** - Optional openings, with the attributes ``position`` (of their center,
   from 0 at ``(x0, y0)`` to 1 at ``(x1, y1)``; default: 0.5), ``width`` (default: 1.0), ``z_min``
-  and ``z_max`` (default: 0 and 2.1). ``z_min`` and ``z_max`` are heights in the same frame as
-  ``<z>``, not relative to it. Windows keep their collision shape.
+  and ``z_max`` (default: 0 and 2.1), heights above the wall base ``<z>``. Windows keep their
+  collision shape. Older versions drew openings at absolute heights: to convert such a wall,
+  subtract its ``<z>`` from both (e.g. with ``<z>`` 1.2, a window from 1.3 to 2.1 becomes 0.1 to
+  0.9); walls at ``<z>`` 0 need no change.
 * **<cull_face>** - Face culling mode: BACK (default), NONE, or FRONT. Every face is a front face
   seen from outside the wall, so BACK only skips hidden faces (and avoids flickering between the
   two sides of very thin walls seen from far away), while FRONT shows each side through the other
