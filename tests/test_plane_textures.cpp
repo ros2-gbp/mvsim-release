@@ -55,7 +55,8 @@ std::string makeTexture()
 }
 
 // Walls along +Y, -X and a diagonal, thin and thick, plain and textured, all
-// with a door and a window; a raised wall; and a textured floor:
+// with a door and a window; a raised wall with a door, a window, windows past
+// its top and its bottom, and one above it; and a textured floor:
 std::string worldXml(const std::string& tex)
 {
 	const std::string sizes = mrpt::format(
@@ -84,13 +85,19 @@ std::string worldXml(const std::string& tex)
 	xml += R"(
 <element class="vertical_plane"><x0>-2</x0><y0>8</y0><x1>2</x1><y1>9</y1><z>1.2</z><height>1.7</height>
   <thickness>0.3</thickness>)" +
-		   texTag + sizes + R"(</element>
+		   texTag + sizes + R"(<door position="0.3" width="0.8" z_max="1.2"/>
+  <window position="0.7" width="1.0" z_min="0.5" z_max="1.3"/>
+  <window position="0.06" width="0.3" z_min="1.0" z_max="2.5"/>
+  <window position="0.16" width="0.2" z_min="2.0" z_max="2.5"/>
+  <window position="0.9" width="0.4" z_min="-0.5" z_max="0.6"/></element>
 <element class="horizontal_plane"><x_min>-3</x_min><y_min>1</y_min><x_max>5</x_max><y_max>4.5</y_max>
-  <z>0.1</z>)" +
+  <z>0.1</z><grid_cell_size>2</grid_cell_size>)" +
 		   texTag + sizes + R"(</element>
 <element class="horizontal_plane"><geo_corner_sw>35.9999 -2.0001</geo_corner_sw>
   <geo_corner_ne>36.0001 -1.9998</geo_corner_ne>)" +
 		   texTag + R"(</element>
+<element class="horizontal_plane"><x_min>-4</x_min><y_min>-9</y_min><x_max>23</x_max><y_max>3</y_max>
+  <z>-0.2</z><color>#806040</color></element>
 </mvsim_world>)";
 	return xml;
 }
@@ -204,13 +211,13 @@ Expected expectedForWall(const mvsim::VerticalPlane& w, const mrpt::viz::TTriang
 		{
 			return {"right jamb", d * -1.0f, left * -1.0f, p0 + d * o1 + left * halfT};
 		}
-		if (near(c.z, o.z_max))
+		if (near(c.z, w.z() + o.z_max))
 		{
-			return {"lintel", up * -1.0f, d, p0 + left * halfT + up * (o.z_max - w.z())};
+			return {"lintel", up * -1.0f, d, p0 + left * halfT + up * o.z_max};
 		}
-		if (near(c.z, o.z_min))
+		if (near(c.z, w.z() + o.z_min))
 		{
-			return {"sill", up, d, p0 - left * halfT + up * (o.z_min - w.z())};
+			return {"sill", up, d, p0 - left * halfT + up * o.z_min};
 		}
 	}
 	if (near(c.z, w.z()))
@@ -226,6 +233,52 @@ Expected expectedForWall(const mvsim::VerticalPlane& w, const mrpt::viz::TTriang
 		return {"end cap", d, left, p1 - left * halfT};
 	}
 	return {"unknown", {0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
+}
+
+/** Every triangle of a wall is within its height, and none of its two faces
+ * covers an opening (whose heights are above the wall base). */
+bool checkOpeningsCut(const mrpt::viz::CSetOfTexturedTriangles& obj, const mvsim::VerticalPlane& w)
+{
+	const TPoint3Df p0(w.x0(), w.y0(), w.z());
+	const TPoint3Df p1(w.x1(), w.y1(), w.z());
+	const float len = (p1 - p0).norm();
+	const TVector3Df d = (p1 - p0) * (1.0f / len);
+	const TVector3Df left(-d.y, d.x, 0);
+	const float halfT = 0.5f * w.thickness();
+	const float tol = 1e-4f;
+	bool ok = true;
+	for (size_t i = 0; i < obj.getTrianglesCount(); i++)
+	{
+		const auto& t = obj.getTriangle(i);
+		float sMin = len;
+		float sMax = 0;
+		float zMin = w.z() + w.height();
+		float zMax = w.z();
+		bool onFace = true;
+		for (int k = 0; k < 3; k++)
+		{
+			const auto& p = t.vertices[k].xyzrgba.pt;
+			sMin = std::min(sMin, (p - p0).dot(d));
+			sMax = std::max(sMax, (p - p0).dot(d));
+			zMin = std::min(zMin, p.z);
+			zMax = std::max(zMax, p.z);
+			onFace = onFace && std::abs(std::abs((p - p0).dot(left)) - halfT) < tol;
+		}
+		ok = ok && zMin > w.z() - tol && zMax < w.z() + w.height() + tol;
+		if (!onFace)
+		{
+			continue;
+		}
+		for (const auto& o : w.openings())
+		{
+			const float o0 = o.position * len - 0.5f * o.width;
+			const float o1 = o.position * len + 0.5f * o.width;
+			const bool covers = sMin < o1 - tol && sMax > o0 + tol &&
+								zMin < w.z() + o.z_max - tol && zMax > w.z() + o.z_min + tol;
+			ok = ok && !covers;
+		}
+	}
+	return ok;
 }
 
 /** Checks a triangle against its expected orientation and origin. */
@@ -253,24 +306,84 @@ bool checkTriangle(const mrpt::viz::TTriangle& t, const Expected& e)
 	return ok;
 }
 
+/** A horizontal plane is a grid of ceil(size / cellSize) cells per axis, of
+ * two triangles each, counterclockwise seen from above, that covers it exactly
+ * once: sample points off the cell edges are each in one triangle. */
+bool checkGrid(
+	const mrpt::viz::CSetOfTexturedTriangles& obj, const mvsim::HorizontalPlane& hp, float cellSize)
+{
+	const float w = hp.xMax() - hp.xMin();
+	const float h = hp.yMax() - hp.yMin();
+	const auto nx = static_cast<size_t>(std::ceil(w / cellSize));
+	const auto ny = static_cast<size_t>(std::ceil(h / cellSize));
+	bool ok = obj.getTrianglesCount() == 2 * nx * ny;
+	const auto side = [](const TPoint3Df& a, const TPoint3Df& b, float x, float y)
+	{ return (b.x - a.x) * (y - a.y) - (b.y - a.y) * (x - a.x); };
+	constexpr int kSamples = 23;
+	for (int i = 0; i < kSamples; i++)
+	{
+		for (int j = 0; j < kSamples; j++)
+		{
+			const float x = hp.xMin() + w * (static_cast<float>(i) + 0.37f) / kSamples;
+			const float y = hp.yMin() + h * (static_cast<float>(j) + 0.61f) / kSamples;
+			int inside = 0;
+			for (size_t k = 0; k < obj.getTrianglesCount(); k++)
+			{
+				const auto& t = obj.getTriangle(k);
+				const auto& a = t.vertices[0].xyzrgba.pt;
+				const auto& b = t.vertices[1].xyzrgba.pt;
+				const auto& c = t.vertices[2].xyzrgba.pt;
+				if (side(a, b, x, y) > 0 && side(b, c, x, y) > 0 && side(c, a, x, y) > 0)
+				{
+					inside++;
+				}
+			}
+			ok = ok && inside == 1;
+		}
+	}
+	for (size_t k = 0; k < obj.getTrianglesCount(); k++)
+	{
+		const auto& t = obj.getTriangle(k);
+		for (int v = 0; v < 3; v++)
+		{
+			ok = ok && t.vertices[v].xyzrgba.pt.z == hp.z();
+		}
+	}
+	return ok;
+}
+
 /** A georeferenced plane covers its image once, north up, with the same
- * texture coordinates as before planes were fixed: v from 1 to 0 northwards */
+ * texture coordinates as before planes were fixed: v from 1 to 0 northwards.
+ * It is larger than a grid cell (10 m), so it is a grid of cells. */
 bool checkGeoreferenced(
 	const mrpt::viz::CSetOfTexturedTriangles& obj, const mvsim::HorizontalPlane& hp)
 {
-	bool ok = obj.getTrianglesCount() == 2;
+	bool ok = checkGrid(obj, hp, 10.0f) && obj.getTrianglesCount() > 2;
 	for (size_t i = 0; i < obj.getTrianglesCount(); i++)
 	{
 		const auto& t = obj.getTriangle(i);
-		const auto& p0 = t.vertices[0].xyzrgba.pt;
-		const auto n = (t.vertices[1].xyzrgba.pt - p0).cross(t.vertices[2].xyzrgba.pt - p0);
-		ok = ok && n.z > 0;
 		for (int k = 0; k < 3; k++)
 		{
 			const auto& p = t.vertices[k].xyzrgba.pt;
 			const float u = (p.x - hp.xMin()) / (hp.xMax() - hp.xMin());
 			const float v = (hp.yMax() - p.y) / (hp.yMax() - hp.yMin());
 			ok = ok && std::abs(t.u(k) - u) < 1e-6f && std::abs(t.v(k) - v) < 1e-6f;
+		}
+	}
+	return ok;
+}
+
+/** A plain (untextured) plane: its color at every vertex. */
+bool checkPlain(const mrpt::viz::CSetOfTexturedTriangles& obj, const mvsim::HorizontalPlane& hp)
+{
+	bool ok = checkGrid(obj, hp, 10.0f) && obj.getTrianglesCount() == 12;
+	for (size_t i = 0; i < obj.getTrianglesCount(); i++)
+	{
+		const auto& t = obj.getTriangle(i);
+		for (int k = 0; k < 3; k++)
+		{
+			const auto& p = t.vertices[k].xyzrgba;
+			ok = ok && p.r == 0x80 && p.g == 0x60 && p.b == 0x40 && p.a == 0xff;
 		}
 	}
 	return ok;
@@ -304,9 +417,23 @@ void test_planes()
 		}
 		walls += vp ? 1 : 0;
 		floors += hp ? 1 : 0;
+		if (vp)
+		{
+			EXPECT_TRUE(checkOpeningsCut(*obj, *vp));
+		}
+		if (hp && floors == 1)
+		{
+			// 8 x 3.5 m in cells of 2 m:
+			EXPECT_TRUE(checkGrid(*obj, *hp, 2.0f) && obj->getTrianglesCount() == 16);
+		}
 		if (hp && floors == 2)
 		{
 			EXPECT_TRUE(checkGeoreferenced(*obj, *hp));
+			continue;
+		}
+		if (hp && floors == 3)
+		{
+			EXPECT_TRUE(checkPlain(*obj, *hp));
 			continue;
 		}
 		for (size_t i = 0; i < obj->getTrianglesCount(); i++)
@@ -325,7 +452,7 @@ void test_planes()
 		}
 	}
 	EXPECT_TRUE(walls == 13);
-	EXPECT_TRUE(floors == 2);
+	EXPECT_TRUE(floors == 3);
 	EXPECT_TRUE(bad == 0);
 	EXPECT_TRUE(faces.count("unknown") == 0);
 	// All kinds of faces were checked:
