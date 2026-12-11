@@ -40,7 +40,7 @@ TPoint2D toWorldXY(const mrpt::poses::CPose3D& pose, double lx, double ly)
 }
 
 /** A primitive of the given geometry, traced back to the world entity `src`
- * (its name and semantic labels). */
+ * (its name, semantic labels and GNSS transmission). */
 mvsim::rt::Primitive primitiveOf(mvsim::rt::PrimitiveGeometry geometry, const mvsim::Simulable& src)
 {
 	mvsim::rt::Primitive p;
@@ -48,6 +48,8 @@ mvsim::rt::Primitive primitiveOf(mvsim::rt::PrimitiveGeometry geometry, const mv
 	p.objectName = src.getName();
 	p.semanticClass = src.semanticClass();
 	p.instanceId = src.instanceId();
+	p.gnssTransmission = src.gnssTransmission();
+	p.source = &src;
 	return p;
 }
 
@@ -274,7 +276,7 @@ void addVerticalPlane(mvsim::rt::RayScene& scene, const mvsim::VerticalPlane& vp
 		{
 			mvsim::rt::Prism below = prism;
 			below.zMin = vp.z();
-			below.zMax = vp.z() + active->z_min;
+			below.zMax = vp.z() + std::min<double>(active->z_min, vp.height());
 			scene.addPrimitive(primitiveOf(below, vp));
 		}
 		if (active->z_max < vp.height() - 1e-4)
