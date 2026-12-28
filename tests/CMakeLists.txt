@@ -210,6 +210,12 @@ mvsim_add_test(
 	)
 
 mvsim_add_test(
+	TARGET test_mecanum
+	SOURCES test_mecanum.cpp
+	LINK_LIBRARIES mvsim::simulator
+	)
+
+mvsim_add_test(
 	TARGET test_shipped_vehicles
 	SOURCES test_shipped_vehicles.cpp
 	LINK_LIBRARIES mvsim::simulator
@@ -252,6 +258,12 @@ mvsim_add_test(
 	)
 
 mvsim_add_test(
+	TARGET test_elevation_image_16bit
+	SOURCES test_elevation_image_16bit.cpp
+	LINK_LIBRARIES mvsim::simulator
+	)
+
+mvsim_add_test(
 	TARGET test_world_include
 	SOURCES test_world_include.cpp
 	LINK_LIBRARIES mvsim::simulator
@@ -284,6 +296,12 @@ mvsim_add_test(
 mvsim_add_test(
 	TARGET test_slope_load
 	SOURCES test_slope_load.cpp
+	LINK_LIBRARIES mvsim::simulator
+	)
+
+mvsim_add_test(
+	TARGET test_slope_obstacles
+	SOURCES test_slope_obstacles.cpp
 	LINK_LIBRARIES mvsim::simulator
 	)
 
@@ -349,6 +367,17 @@ target_compile_definitions(test_dataset_gen_cameras PRIVATE
 	MVSIM_DATASET_GEN_EXE_PATH="$<TARGET_FILE:mvsim-dataset-gen>"
 	)
 add_dependencies(test_dataset_gen_cameras mvsim-dataset-gen)
+
+find_package(Eigen3 REQUIRED)
+mvsim_add_test(
+	TARGET test_bake_light
+	SOURCES test_bake_light.cpp ${CMAKE_CURRENT_SOURCE_DIR}/../mvsim-bake-light/LightBaker.cpp
+	LINK_LIBRARIES mvsim::simulator mvsim::raytracer Eigen3::Eigen
+	)
+target_compile_definitions(test_bake_light PRIVATE
+	MVSIM_BAKE_LIGHT_EXE_PATH="$<TARGET_FILE:mvsim-bake-light>"
+	)
+add_dependencies(test_bake_light mvsim-bake-light)
 
 mvsim_add_test(
 	TARGET test_dataset_gen_block_geometry
