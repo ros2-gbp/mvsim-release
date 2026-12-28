@@ -791,6 +791,25 @@ class World : public mrpt::system::COutputLogger
 	/** Number of shadow map cascades used while rendering camera sensors. */
 	int sensor_shadow_cascades() const { return lightOptions_.sensor_shadow_cascades; }
 
+	/** Maximum distance [m] from camera sensors with shadows (0: automatic) */
+	float sensor_shadow_max_distance() const { return lightOptions_.sensor_shadow_max_distance; }
+
+#if defined(MRPT_VIZ_HAS_IRRADIANCE_VOLUME)
+	/** The precomputed indirect light for camera sensors (`<irradiance_volume>`),
+	 * in rendering coordinates, or nullptr if there is none, or it is a URL that could
+	 * not be downloaded. The file is loaded the first time. */
+	mrpt::viz::CIrradianceVolume::ConstPtr irradianceVolume() const;
+
+	/** The absolute path of the `<irradiance_volume>` file, which may not exist, or
+	 * its URL if it is a remote one, or empty if there is no such tag. */
+	std::string irradianceVolumeFile() const;
+
+	/** Saves a volume, given in rendering coordinates, computed for the current
+	 * lights of this world. */
+	void saveIrradianceVolume(
+		const mrpt::viz::CIrradianceVolume& volume, const std::string& fileName) const;
+#endif
+
 	/** Sets the lights of the world XML <lights> options (direction, colors,
 	 * shadows and the point and spot lights) in a viewport, as in the scene
 	 * camera sensors see. For renderers of their own scene (e.g. offline
@@ -819,8 +838,8 @@ class World : public mrpt::system::COutputLogger
 	 */
 	std::set<float> getElevationsAt(const mrpt::math::TPoint2D& worldXY) const;
 
-	/// with query points the center of a wheel, this returns the highest "ground" under it, or .0
-	/// if nothing found.
+	/// with query points the center of a wheel, this returns the highest "ground" under it. If
+	/// none, the lowest solid ground (elevation map) above it, or else .0.
 	float getHighestElevationUnder(const mrpt::math::TPoint3Df& queryPt) const;
 
 	/** Must be called when world elements are added or moved, so the spatial
@@ -1059,10 +1078,20 @@ class World : public mrpt::system::COutputLogger
 
 		/// Cascaded shadow map splits (1-4) for camera sensors. Each one
 		/// costs a full shadow map pass per rendered image.
-		int sensor_shadow_cascades = 1;
+		int sensor_shadow_cascades = 2;
+
+		/// Maximum distance [m] from the camera with shadows, for the GUI view
+		/// and for camera sensors. Shorter ones give sharper shadows.
+		/// 0: automatic.
+		float shadow_max_distance = 0;
+		float sensor_shadow_max_distance = 0;
+
+		/// File with the precomputed indirect light, for camera sensors only
+		/// (see mvsim-bake-light)
+		std::string irradiance_volume;
 
 		double light_azimuth = mrpt::DEG2RAD(45.0);
-		double light_elevation = mrpt::DEG2RAD(70.0);
+		double light_elevation = mrpt::DEG2RAD(45.0);
 
 		float light_clip_plane_min = 0.1f;
 		float light_clip_plane_max = 900.0f;
@@ -1071,10 +1100,10 @@ class World : public mrpt::system::COutputLogger
 		float shadow_bias_cam2frag = 1e-5;
 		float shadow_bias_normal = 1e-4;
 
-		mrpt::img::TColor light_color = {0xff, 0xff, 0xff, 0xff};
+		mrpt::img::TColor light_color = {0xff, 0xf4, 0xe6, 0xff};
 		float light_ambient = 0.4f;
 		float light_diffuse = 0.8f;
-		float light_specular = 0.6f;
+		float light_specular = 0.2f;
 
 		/// Hemisphere ambient sky color (surfaces facing up)
 		mrpt::img::TColor ambient_sky_color = {0xe0, 0xe8, 0xff, 0xff};
@@ -1093,6 +1122,9 @@ class World : public mrpt::system::COutputLogger
 			{"shadow_map_size", {"%i", &shadow_map_size}},
 			{"shadow_cascades", {"%i", &shadow_cascades}},
 			{"sensor_shadow_cascades", {"%i", &sensor_shadow_cascades}},
+			{"shadow_max_distance", {"%f", &shadow_max_distance}},
+			{"sensor_shadow_max_distance", {"%f", &sensor_shadow_max_distance}},
+			{"irradiance_volume", {"%s", &irradiance_volume}},
 			{"light_azimuth_deg", {"%lf_deg", &light_azimuth}},
 			{"light_elevation_deg", {"%lf_deg", &light_elevation}},
 			{"light_clip_plane_min", {"%f", &light_clip_plane_min}},
@@ -1114,6 +1146,16 @@ class World : public mrpt::system::COutputLogger
 	/** Options for lights */
 	LightOptions lightOptions_;
 
+#if defined(MRPT_VIZ_HAS_IRRADIANCE_VOLUME)
+	/** Local copy of `<irradiance_volume>`, or empty if it could not be downloaded */
+	std::string irradianceVolumeLocalFile_;
+	mutable std::mutex irradianceVolumeMtx_;
+	mutable mrpt::viz::CIrradianceVolume::ConstPtr irradianceVolume_;
+#endif
+
+	/** The lights that a precomputed volume depends on, to tell if it is outdated */
+	std::string describeLights() const;
+
    public:
 	// Options for simulating GNSS (GPS) sensors.
 	struct GeoreferenceOptions
@@ -1129,7 +1171,8 @@ class World : public mrpt::system::COutputLogger
 		mrpt::topography::TGeodeticCoords georefCoord;
 
 		/** Optional world rotation (in radians, in degrees in the XML file)
-		 *  wrt ENU frame: 0 (default) means +X points East.
+		 *  wrt ENU frame: 0 (default) means +X points East. Always 0 in UTM
+		 *  worlds: use worldToEnuRotation() for the actual rotation.
 		 */
 		double world_to_enu_rotation = .0;
 
@@ -1140,6 +1183,21 @@ class World : public mrpt::system::COutputLogger
 		mrpt::topography::TUTMCoords utmRef;
 		int utm_zone = 0;  // auto calculated
 		char utm_band = 'X';  // auto calculated
+
+		/** In UTM worlds, the yaw (radians) of the UTM grid East axis in the ENU frame at
+		 *  georefCoord, i.e. minus the grid convergence there (calculated on start up). */
+		double utm_grid_to_enu_rotation = .0;
+
+		/** The yaw (radians) of the world +X axis in the ENU frame at georefCoord. */
+		double worldToEnuRotation() const
+		{
+			return world_is_utm ? utm_grid_to_enu_rotation : world_to_enu_rotation;
+		}
+
+		/** A world point in the ENU frame at georefCoord. In UTM worlds (UTM coordinates
+		 *  and height over the ellipsoid) it is the exact conversion, which includes the
+		 *  grid convergence and scale factor; otherwise, a rotation of the world point. */
+		mrpt::math::TPoint3D worldToEnu(const mrpt::math::TPoint3D& p) const;
 
 		const TParameterDefinitions params = {
 			{"latitude", {"%lf", &georefCoord.lat.decimal_value}},
@@ -1287,7 +1345,7 @@ class World : public mrpt::system::COutputLogger
 
 	void internal_update_elevation_index() const;
 
-	/** Calls f(z) for each elevation at the given point. */
+	/** Calls f(z, isSolidGround) for each elevation at the given point. */
 	template <typename Functor>
 	void forEachElevationAt(const mrpt::math::TPoint2D& worldXY, const Functor& f) const;
 
@@ -1642,7 +1700,7 @@ class World : public mrpt::system::COutputLogger
 		double maxWorkableStepHeight = 0.10;
 		double speed = .0;
 		mrpt::math::TPolygon2D contour;
-		const std::vector<float>* wheel_heights = nullptr;
+		/// Ground height under each contour point, above the wheels plane [m]
 		std::vector<float> contour_heights;
 		std::vector<TFixturePtr> collide_fixtures;
 	};

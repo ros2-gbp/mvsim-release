@@ -289,7 +289,11 @@ MVSimNode::MVSimNode(rclcpp::Node::SharedPtr& n)
 				return;
 			}
 			const mrpt::obs::CObservation::Ptr obsCopy = obs;
-			const auto fut = ros_publisher_workers_.enqueue(
+			const bool keepOrder =
+				dynamic_cast<const mrpt::obs::CObservationIMU*>(obs.get()) != nullptr ||
+				dynamic_cast<const mrpt::obs::CObservationGPS*>(obs.get()) != nullptr;
+			auto& workers = keepOrder ? ros_ordered_publisher_workers_ : ros_publisher_workers_;
+			const auto fut = workers.enqueue(
 				[this, pubsPtr, obsCopy]()
 				{
 					try
@@ -394,6 +398,7 @@ void MVSimNode::terminateSimulation()
 	mvsim_world_->free_opengl_resources();
 
 	ros_publisher_workers_.clear();
+	ros_ordered_publisher_workers_.clear();
 	// Don't destroy mvsim_server_ yet, since "world" needs to unregister.
 	mvsim_world_.reset();
 	std::cout << "[MVSimNode::terminateSimulation] All done." << std::endl;
@@ -448,7 +453,10 @@ void MVSimNode::spin()
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		}
 		// Back-pressure: let the ROS publishers keep up with the simulation:
-		while (ros_publisher_workers_.pendingTasks() > afapMaxPendingPublications_ && ok())
+		while (ros_publisher_workers_.pendingTasks() +
+					   ros_ordered_publisher_workers_.pendingTasks() >
+				   afapMaxPendingPublications_ &&
+			   ok())
 		{
 			std::this_thread::sleep_for(std::chrono::microseconds(100));
 		}
@@ -470,22 +478,37 @@ void MVSimNode::spin()
 	// the *next* spin even later -> the simulation publishes odometry/TF/sensors
 	// in multi-hundred-ms bursts instead of smoothly. Capping lets sim time fall
 	// slightly behind wall-clock under load and recover, rather than cascading.
-	if (realtime_factor_ > 0 && max_simul_catchup_time_ > 0 && incr_time > max_simul_catchup_time_)
+	// (at least one time step, see below)
+	const double timestep = mvsim_world_->get_simul_timestep();
+	const double maxCatchup = std::max(max_simul_catchup_time_, timestep);
+	if (realtime_factor_ > 0 && max_simul_catchup_time_ > 0 && incr_time > maxCatchup)
 	{
 		ROS12_WARN_THROTTLE(
 			10000,
 			"Simulation slower than real time: capping catch-up %.3f s -> %.3f "
 			"s (this spin fired %.3f s late). Reduce sensor/GUI load or raise "
 			"'max_simul_catchup_time' if this persists.",
-			incr_time, max_simul_catchup_time_, wall_gap);
-		incr_time = max_simul_catchup_time_;
+			incr_time, maxCatchup, wall_gap);
+		incr_time = maxCatchup;
+	}
+
+	// Run whole time steps only, and leave the rest for the next call: a shorter
+	// last step would make the ros2_control update period irregular.
+	// (while paused, run_simulation() ignores the time, which must be >0 anyway
+	// in case it resumes meanwhile)
+	double pendingTime = 0;
+	if (realtime_factor_ > 0 && !paused)
+	{
+		const double wholeSteps = std::floor(incr_time / timestep + 1e-6) * timestep;
+		pendingTime = std::max(0.0, incr_time - wholeSteps) / realtime_factor_;
+		incr_time = wholeSteps;
 	}
 
 	// Simulate:
 	mvsim_world_->run_simulation(incr_time);
 
 	// t_old_simul = world.get_simul_time();
-	t_old_ = t_new;
+	t_old_ = t_new - pendingTime;
 
 	const auto& vehs = mvsim_world_->getListOfVehicles();
 
