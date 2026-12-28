@@ -996,6 +996,13 @@ int main(int argc, char** argv)
 				std::cerr << "[mvsim-dataset-gen] Warning: no robust OpenGL context: a GPU fault "
 							 "could corrupt camera images unnoticed.\n";
 			}
+#if defined(MRPT_VIZ_HAS_IRRADIANCE_VOLUME)
+			// Datasets must not depend on the network:
+			ASSERTMSG_(
+				world.irradianceVolumeFile().empty() || world.irradianceVolume(),
+				"The <irradiance_volume> of the world is not available: '" +
+					world.irradianceVolumeFile() + "'");
+#endif
 			cameraScene = std::make_unique<CameraScene>(world, movingBlocksForCameras);
 			imageWriter = std::make_shared<ImageWriter>(imageThreads);
 			const double camNoiseScale = noiseless ? 0.0 : noiseScale;
@@ -1017,6 +1024,9 @@ int main(int argc, char** argv)
 					"Camera '" + label + "': <exposure_time> must not exceed the sensor period");
 				// The sensor format, not an error: also in ideal (noiseless) data.
 				m.grayscale = io.grayscale;
+				// The light the sensor can take, also in ideal data:
+				m.hdr = io.hdr;
+				m.antialiasingSamples = io.effectiveAntialiasingSamples();
 				// Deterministic image formation, also off in ideal (noiseless) data:
 				if (!noiseless)
 				{
@@ -1061,6 +1071,8 @@ int main(int argc, char** argv)
 				im.vignetting = sm.vignetting;
 				im.responseGamma = sm.responseGamma;
 				im.grayscale = sm.grayscale;
+				im.hdr = sm.hdr;
+				im.antialiasingSamples = sm.antialiasingSamples;
 				im.files = imagesDirName + "/" + label + "_%06d.png";
 				camGt.rgb = im;
 				groundTruth.cameras.push_back(camGt);
@@ -1113,6 +1125,8 @@ int main(int argc, char** argv)
 					im.noiseStd = m.noiseStd;
 					im.rollingShutterLineTime = m.rollingShutterLineTime;
 					im.rollingShutterBands = m.rollingShutterBands;
+					im.hdr = m.hdr;
+					im.antialiasingSamples = m.antialiasingSamples;
 					im.files = imagesDirName + "/" + label + "_%06d.png";
 					camGt.rgb = im;
 				}
