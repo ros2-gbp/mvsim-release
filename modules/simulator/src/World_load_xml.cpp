@@ -12,6 +12,7 @@
 #include <mrpt/core/get_env.h>
 #include <mrpt/core/lock_helper.h>
 #include <mrpt/maps/CSimplePointsMap.h>
+#include <mrpt/poses/CPose3D.h>
 #include <mrpt/random/RandomGenerators.h>
 #include <mrpt/system/filesystem.h>	 // extractFileDirectory()
 #include <mrpt/topography/conversions.h>
@@ -284,6 +285,30 @@ void World::parse_tag_gui(const XmlParserContext& ctx)
 void World::parse_tag_lights(const XmlParserContext& ctx)
 {
 	lightOptions_.parse_from(*ctx.node, *this);
+#if !defined(MRPT_VIZ_HAS_IRRADIANCE_VOLUME)
+	if (!lightOptions_.irradiance_volume.empty())
+	{
+		logStr(
+			mrpt::system::LVL_WARN, "Ignoring <irradiance_volume>: it needs a newer MRPT version");
+	}
+#else
+	// Downloaded now, if it is a URL, so the simulation never waits for it:
+	irradianceVolumeLocalFile_.clear();
+	try
+	{
+		if (!lightOptions_.irradiance_volume.empty())
+		{
+			irradianceVolumeLocalFile_ = xmlPathToActualPath(lightOptions_.irradiance_volume);
+		}
+	}
+	catch (const std::exception& e)
+	{
+		logStr(
+			mrpt::system::LVL_ERROR,
+			"Using <light_ambient>, since <irradiance_volume> could not be downloaded: " +
+				mrpt::exception_to_str(e));
+	}
+#endif
 }
 
 void World::parse_tag_remote_resources(const XmlParserContext& ctx)
@@ -367,8 +392,15 @@ void World::parse_tag_georeference(const XmlParserContext& ctx)
 
 		mrpt::topography::GeodeticToUTM(g.georefCoord, g.utmRef, g.utm_zone, g.utm_band);
 
+		// The direction of the grid East axis in ENU, from a point 100 m East:
+		const auto east =
+			g.worldToEnu(g.utmRef + mrpt::math::TVector3D(100.0, 0, 0)) - g.worldToEnu(g.utmRef);
+		g.utm_grid_to_enu_rotation = std::atan2(east.y, east.x);
+
 		MRPT_LOG_INFO_STREAM(
-			"Using UTM georeference: utm_zone=" << g.utm_zone << " geoRef: utmRef=" << g.utmRef);
+			"Using UTM georeference: utm_zone="
+			<< g.utm_zone << " geoRef: utmRef=" << g.utmRef
+			<< " grid convergence: " << mrpt::RAD2DEG(-g.utm_grid_to_enu_rotation) << " deg");
 	}
 }
 
@@ -584,6 +616,21 @@ void World::GeoreferenceOptions::parse_from(
 {
 	parse_xmlnode_children_as_param(node, params, {}, "[World::GeoreferenceOptions]", &logger);
 	is_set = true;
+}
+
+mrpt::math::TPoint3D World::GeoreferenceOptions::worldToEnu(const mrpt::math::TPoint3D& p) const
+{
+	if (!world_is_utm)
+	{
+		return mrpt::poses::CPose3D::FromYawPitchRoll(world_to_enu_rotation, .0, .0)
+			.composePoint(p);
+	}
+	mrpt::topography::TGeodeticCoords geo;
+	mrpt::topography::UTMToGeodetic(
+		p, utm_zone, georefCoord.lat.decimal_value >= 0 ? 'N' : 'S', geo);
+	mrpt::math::TPoint3D enu;
+	mrpt::topography::geodeticToENU_WGS84(geo, enu, georefCoord);
+	return enu;
 }
 
 void World::parse_tag_joint(const XmlParserContext& ctx)
