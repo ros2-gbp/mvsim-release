@@ -160,7 +160,9 @@ for perimeter walls, barriers, and indoor partitions.
 * **<height>** - Wall height above the base
 * **<thickness>** - Wall thickness (default: 0.02, at least 0.005, as the wall length). Walls
   thicker than 5 cm also get end caps, top and bottom faces, and reveals (jambs, lintels and sills)
-  around doors and windows. Wall pieces shorter than 5 mm left by doors have no collision shape.
+  around doors and windows. Openings that start at the wall base (``z_min`` 0, as most doors) have
+  no sill: the floor is seen through them, so it must also cover the wall thickness there. Wall
+  pieces shorter than 5 mm left by doors have no collision shape.
 * **<door>, <window>** - Optional openings, with the attributes ``position`` (of their center,
   from 0 at ``(x0, y0)`` to 1 at ``(x1, y1)``; default: 0.5), ``width`` (default: 1.0), ``z_min``
   and ``z_max`` (default: 0 and 2.1), heights above the wall base ``<z>``. Windows keep their
@@ -215,10 +217,11 @@ lighter pixels represent higher elevations and darker pixels represent lower ele
 
 **Subtags:**
 
-* **<elevation_image>** - Path to the elevation bitmap (grayscale image)
+* **<elevation_image>** - Path to the elevation bitmap (grayscale image, 8 or 16 bits per pixel; use
+  16-bit PNGs for real terrain models, since 256 levels give visible steps)
 * **<elevation_data_matrix>** - Alternative to image: inline elevation matrix data
-* **<elevation_image_min_z>** - Minimum height in world units (darkest pixels)
-* **<elevation_image_max_z>** - Maximum height in world units (lightest pixels)
+* **<elevation_image_min_z>** - Minimum height in world units (the darkest pixel of the image)
+* **<elevation_image_max_z>** - Maximum height in world units (the lightest pixel of the image)
 * **<texture_image>** - Path to texture image for the elevation mesh
 * **<normal_map_image>** - Optional normal map for the texture image (rotated together with it)
 * **<mesh_color>** - Mesh color in HEX RGB format (e.g., #FF0000)
