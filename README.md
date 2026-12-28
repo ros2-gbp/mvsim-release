@@ -1,3 +1,26 @@
+## mvsim (rolling) - 2.3.4-1
+
+The packages in the `mvsim` repository were released into the `rolling` distro by running `/usr/bin/bloom-release mvsim --ros-distro rolling --track rolling --non-interactive --no-web` on `Mon, 28 Dec 2026 19:05:52 -0000`
+
+The `mvsim` package was released.
+
+Version of package(s) in repository `mvsim`:
+
+- upstream repository: https://github.com/MRPT/mvsim.git
+- release repository: https://github.com/ros2-gbp/mvsim-release.git
+- rosdistro version: `2.3.3-1`
+- old version: `2.3.3-1`
+- new version: `2.3.4-1`
+
+Versions of tools used:
+
+- bloom version: `0.14.4`
+- catkin_pkg version: `1.1.1`
+- rosdep version: `0.27.0`
+- rosdistro version: `1.1.0`
+- vcstools version: `0.1.42`
+
+
 ## mvsim (lyrical) - 2.3.4-1
 
 The packages in the `mvsim` repository were released into the `lyrical` distro by running `/usr/bin/bloom-release mvsim --ros-distro lyrical --track lyrical --non-interactive --no-web` on `Mon, 28 Dec 2026 19:04:11 -0000`
